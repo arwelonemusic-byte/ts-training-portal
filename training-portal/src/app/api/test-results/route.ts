@@ -6,6 +6,7 @@ import { testRegistry } from "@/data/tests";
 import { sendTestPassedWebhook } from "@/lib/discord/webhook";
 import { assignRolesToMember } from "@/lib/auth/discord";
 import { trainingProgression, extrasProgression } from "@/data/training";
+import { getMergedCatalog } from "@/lib/cms/store";
 
 export async function GET() {
   const session = await getSession();
@@ -69,7 +70,15 @@ export async function POST(request: NextRequest) {
   // Fire webhook if passed (fire-and-forget)
   if (passed) {
     // Determine if this test completes the entire tier
-    const tier = [...trainingProgression, ...extrasProgression].find((t) => t.manuals.some((m) => m.id === testId));
+    let allTiers = [...trainingProgression, ...extrasProgression];
+    try {
+      const catalog = await getMergedCatalog({ includeDrafts: false });
+      allTiers = [...catalog.basics, ...catalog.extras];
+    } catch {
+      // Fall back to static tiers if catalog unavailable
+    }
+
+    const tier = allTiers.find((t) => t.manuals.some((m) => m.id === testId || m.testId === testId));
 
     let tierCompleted = false;
     if (tier) {
@@ -80,9 +89,12 @@ export async function POST(request: NextRequest) {
       } catch {
         // DB not available — assume not completed
       }
-      // Current test is passed, check the rest
-      tierCompleted = tier.manuals.every(
-        (m) => m.id === testId || existingResults[m.id]?.passed,
+      // Only manuals that actually have a quiz count toward tier completion
+      const testableManuals = tier.manuals.filter((m) =>
+        Boolean(m.testId ?? m.testHref),
+      );
+      tierCompleted = testableManuals.every(
+        (m) => m.id === testId || m.testId === testId || existingResults[m.testId ?? m.id]?.passed,
       );
     }
 

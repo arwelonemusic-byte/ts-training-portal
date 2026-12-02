@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSession, createSessionToken, sessionCookieOptions } from "@/lib/auth/session";
 import { fetchGuildMemberByBot, mapRoleIdsToNames } from "@/lib/auth/discord";
+import { isAdminCheck } from "@/lib/auth/admin";
 
 export async function GET() {
   const session = await getSession();
@@ -35,6 +36,7 @@ export async function GET() {
       displayName,
       avatar: session.avatar,
       roles,
+      isAdmin: isAdminCheck(session.userId, roles),
     },
   });
 

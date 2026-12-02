@@ -75,9 +75,15 @@ npm start        # Serve production build
 - `src/lib/discord/webhook.ts` — posts to Discord channel on test pass (mid-tier vs tier completion)
 - `src/context/UserContext.tsx` — client-side user/roles/testResults state
 
-**Env vars (Vercel):** `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_GUILD_ID`, `DISCORD_BOT_TOKEN`, `DISCORD_WEBHOOK_URL`, `DISCORD_ROLE_MAP` (JSON id→name), `DISCORD_APP_ID`, `TS_AUTH_SECRET`, `AUTH_COOKIE_DOMAIN`, `DATABASE_URL`, `NEXT_PUBLIC_BASE_URL`
+**Env vars (Selectel `/etc/ts-training-portal.env`):** `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_GUILD_ID`, `DISCORD_BOT_TOKEN`, `DISCORD_WEBHOOK_URL`, `DISCORD_ROLE_MAP` (JSON id→name), `DISCORD_APP_ID`, `TS_AUTH_SECRET`, `AUTH_COOKIE_DOMAIN`, `POSTGRES_URL`, `NEXT_PUBLIC_BASE_URL`, `ADMIN_IDS` (comma-separated Discord user IDs), `ADMIN_ROLES` (optional comma-separated role names), `PORTAL_UPLOADS_DIR` (defaults to `.data/uploads` locally; `/var/lib/ts-training-portal/uploads` in prod)
 
-**Assets:** Formation GIFs in `public/animations/`. Manual images organized by manual in `public/manuals/{manual-id}/`. Logo SVG at `public/logo-icon.svg`.
+**CMS (`/admin`):**
+- Built-in Markdown CMS backed by PostgreSQL tables (`cms_tiers`, `cms_manuals`, `cms_manual_revisions` in `src/lib/db/schema.sql`, auto-created & seeded from `src/data/manuals.ts` on first access) with a local dev JSON fallback (`training-portal/.data/cms.json` when `POSTGRES_URL` is unset).
+- `/admin` and `/api/admin/*` are gated by `ADMIN_IDS` / `ADMIN_ROLES` via `src/lib/auth/admin.ts` (`NEXT_PUBLIC_MOCK_MODE=true` allows local dev access when `NODE_ENV !== "production"`).
+- Features: split-pane Markdown editor with live `parseManualMarkdown()` preview, snippet toolbar + formation GIF picker, image/GIF paste & drag-and-drop uploads (`/uploads/[...path]`), Draft/Published status, `.md` download/upload, custom «Допы» cards, and revision history with 1-click rollback.
+- Core manuals (`is_core = true`) stay linked to `src/data/tests/*.ts`; newly created read-only articles (`testId = null`) render cleanly without blocking tier completion.
+
+**Assets:** Formation GIFs in `public/animations/`. Manual images organized by manual in `public/manuals/{manual-id}/`, plus CMS uploads under `PORTAL_UPLOADS_DIR` (`/uploads/...`). Logo SVG at `public/logo-icon.svg`.
 
 ## Cross-Project Workflow
 

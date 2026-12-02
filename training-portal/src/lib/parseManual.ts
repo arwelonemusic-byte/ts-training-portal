@@ -1,4 +1,4 @@
-import { marked, Renderer } from "marked";
+import { Marked, Renderer } from "marked";
 
 function slugify(text: string): string {
   return text
@@ -9,6 +9,8 @@ function slugify(text: string): string {
     .replace(/-+/g, "-")
     .trim();
 }
+
+const innerMarked = new Marked({ gfm: true, breaks: false });
 
 function createRenderer(): Renderer {
   const renderer = new Renderer();
@@ -35,7 +37,7 @@ function createRenderer(): Renderer {
       inner = inner.replace(/🔴\s*/g, "");
     }
 
-    const parsedInner = marked.parse(inner) as string;
+    const parsedInner = innerMarked.parse(inner) as string;
     return `<div class="callout callout-${variant}">${parsedInner}</div>\n`;
   };
 
@@ -60,6 +62,12 @@ function createRenderer(): Renderer {
 
   return renderer;
 }
+
+const manualMarked = new Marked({
+  gfm: true,
+  breaks: false,
+  renderer: createRenderer(),
+});
 
 function preprocessFormations(md: string): string {
   const regex = /:::formation\[([^\]]+)\]\{name="([^"]+)"\}\n([\s\S]*?):::/g;
@@ -111,10 +119,7 @@ function preprocessYouTube(md: string): string {
 export function parseManualMarkdown(content: string): string {
   let preprocessed = preprocessFormations(content);
   preprocessed = preprocessYouTube(preprocessed);
-  const renderer = createRenderer();
-  marked.setOptions({ gfm: true, breaks: false });
-  marked.use({ renderer });
-  let result = marked.parse(preprocessed) as string;
+  let result = manualMarked.parse(preprocessed) as string;
   result = result.replace(/<p>(<div[^>]*>[\s\S]*?<\/div>\s*<\/div>)<\/p>/g, "$1");
   result = result.replace(/<p>(<div[\s\S]*?<\/div>)<\/p>/g, "$1");
   return result;

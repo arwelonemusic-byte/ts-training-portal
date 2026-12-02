@@ -13,6 +13,7 @@ interface UserInfo {
 interface UserState {
   user: UserInfo | null;
   roles: string[];
+  isAdmin: boolean;
   testResults: Record<string, { passed: boolean; score?: number; total?: number }>;
   isLoading: boolean;
   isMockMode: boolean;
@@ -33,6 +34,7 @@ function MockUserProvider({ children }: { children: ReactNode }) {
   const value: UserState = {
     user: { id: "mock", username: "Боец_Призрак", displayName: "Боец_Призрак", avatar: null },
     roles: preset.roles,
+    isAdmin: true,
     testResults: preset.testResults,
     isLoading: false,
     isMockMode: true,
@@ -47,6 +49,7 @@ function MockUserProvider({ children }: { children: ReactNode }) {
 function RealUserProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [roles, setRoles] = useState<string[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [testResults, setTestResults] = useState<
     Record<string, { passed: boolean; score?: number; total?: number }>
   >({});
@@ -59,13 +62,16 @@ function RealUserProvider({ children }: { children: ReactNode }) {
       if (data.user) {
         setUser({ id: data.user.id, username: data.user.username, displayName: data.user.displayName ?? data.user.username, avatar: data.user.avatar });
         setRoles(data.user.roles ?? []);
+        setIsAdmin(Boolean(data.user.isAdmin));
       } else {
         setUser(null);
         setRoles([]);
+        setIsAdmin(false);
       }
     } catch {
       setUser(null);
       setRoles([]);
+      setIsAdmin(false);
     }
   }, []);
 
@@ -97,6 +103,7 @@ function RealUserProvider({ children }: { children: ReactNode }) {
   const value: UserState = {
     user,
     roles,
+    isAdmin,
     testResults,
     isLoading,
     isMockMode: false,

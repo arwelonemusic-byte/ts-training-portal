@@ -4,6 +4,7 @@ node_modules/
 # Next.js
 training-portal/.next/
 training-portal/out/
+training-portal/.data/
 
 # Environment
 .env.local
@@ -25,3 +26,6 @@ animations/out/
 
 # Claude Code
 .claude/
+
+.vercel
+.env*

@@ -7,7 +7,7 @@ import { useUser } from "@/context/UserContext";
 import { mockPresets } from "@/data/mock-presets";
 
 export default function Navigation() {
-  const { user, isMockMode, mockPresetIndex, setMockPreset } = useUser();
+  const { user, isAdmin, isMockMode, mockPresetIndex, setMockPreset } = useUser();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -48,7 +48,16 @@ export default function Navigation() {
         </Link>
 
         {user ? (
-          <div className="relative" ref={ref}>
+          <div className="flex items-center gap-3">
+            {isAdmin && (
+              <Link
+                href="/admin"
+                className="hidden rounded-lg border border-border-military bg-bg-card px-3 py-1.5 text-xs font-semibold text-text-secondary transition-colors hover:border-text-muted hover:text-text-primary sm:inline-flex"
+              >
+                Управление статьями
+              </Link>
+            )}
+            <div className="relative" ref={ref}>
             <button
               onClick={() => setOpen((o) => !o)}
               className="flex items-center gap-2.5 px-3 py-1.5 transition-opacity hover:opacity-80"
@@ -79,7 +88,16 @@ export default function Navigation() {
             </button>
 
             {open && (
-              <div className="absolute right-0 top-full mt-2 w-52 overflow-hidden rounded-lg border border-border-military bg-bg-card shadow-xl shadow-black/30">
+              <div className="absolute right-0 top-full mt-2 w-56 overflow-hidden rounded-lg border border-border-military bg-bg-card shadow-xl shadow-black/30">
+                {isAdmin && (
+                  <Link
+                    href="/admin"
+                    onClick={() => setOpen(false)}
+                    className="flex w-full items-center gap-2.5 border-b border-border-subtle px-3 py-2.5 text-left text-sm font-medium text-text-primary transition-colors hover:bg-bg-card-hover"
+                  >
+                    Управление статьями
+                  </Link>
+                )}
                 {isMockMode ? (
                   <>
                     <div className="px-3 py-2 text-[10px] font-semibold uppercase tracking-widest text-text-muted">
@@ -123,6 +141,7 @@ export default function Navigation() {
                 )}
               </div>
             )}
+            </div>
           </div>
         ) : (
           <Link

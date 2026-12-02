@@ -6,7 +6,8 @@ export interface Manual {
   id: string;
   title: string;
   href: string;
-  testHref: string;
+  testHref?: string | null;
+  testId?: string | null;
 }
 
 export interface RoleTier {

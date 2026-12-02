@@ -176,6 +176,7 @@ function AnimatedCollapse({ open, children }: { open: boolean; children: React.R
 function ManualRow({
   title,
   href,
+  hasTest,
   passed,
   score,
   total,
@@ -184,6 +185,7 @@ function ManualRow({
 }: {
   title: string;
   href: string;
+  hasTest: boolean;
   passed: boolean;
   score?: number;
   total?: number;
@@ -203,14 +205,18 @@ function ManualRow({
           <p className="text-base font-semibold text-white" style={{ fontFamily: "var(--font-roboto-slab), serif" }}>
             {title}
           </p>
-          <p className={`text-sm ${passed ? "text-[#76e176]" : "text-white/60"}`}>
-            {passed && score !== undefined && total !== undefined
-              ? `Результаты теста: ${score}/${total}`
-              : "Результаты теста: пока не пройден."}
-          </p>
+          {hasTest ? (
+            <p className={`text-sm ${passed ? "text-[#76e176]" : "text-white/60"}`}>
+              {passed && score !== undefined && total !== undefined
+                ? `Результаты теста: ${score}/${total}`
+                : "Результаты теста: пока не пройден."}
+            </p>
+          ) : (
+            <p className="text-sm text-white/50">Справочный материал</p>
+          )}
         </div>
       </div>
-      {passed ? (
+      {hasTest && passed ? (
         <Link
           href={href}
           className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#404040] px-4 py-3.5 text-[13px] font-black text-white transition-all duration-150 hover:bg-[#505050] hover:scale-[1.02] active:scale-[0.98] sm:w-auto sm:shrink-0"
@@ -224,7 +230,7 @@ function ManualRow({
           className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent-red px-4 py-3.5 text-[13px] font-black text-white transition-all duration-150 hover:bg-[#ff3a50] hover:scale-[1.02] active:scale-[0.98] sm:w-auto sm:shrink-0"
         >
           <PlayIcon />
-          Изучить
+          {hasTest ? "Изучить" : "Читать"}
         </Link>
       )}
     </div>
@@ -339,12 +345,14 @@ export default function RoleCard({
         {tier.manuals.length > 0 && (
           <div className="flex flex-col gap-2 px-2 pb-2">
             {tier.manuals.map((manual, idx) => {
+              const hasTest = Boolean(manual.testId ?? manual.testHref);
               const result = manualResults[manual.id] ?? { passed: false };
               return (
                 <ManualRow
                   key={manual.id}
                   title={manual.title}
                   href={manual.href}
+                  hasTest={hasTest}
                   passed={result.passed}
                   score={result.score}
                   total={result.total}

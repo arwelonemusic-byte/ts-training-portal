@@ -4,7 +4,11 @@ import postgres from "postgres";
 // of the server instead of a per-request client.
 let db: ReturnType<typeof postgres> | null = null;
 
-function getDb() {
+export function isDbConfigured(): boolean {
+  return Boolean(process.env.POSTGRES_URL);
+}
+
+export function getDb() {
   if (!db) {
     if (!process.env.POSTGRES_URL) {
       throw new Error("POSTGRES_URL is not set");

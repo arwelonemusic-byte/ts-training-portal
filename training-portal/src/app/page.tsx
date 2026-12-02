@@ -2,12 +2,14 @@
 
 import { useRef, useState, useEffect } from "react";
 import Link from "next/link";
-import { trainingProgression, extrasProgression } from "@/data/training";
+import { trainingProgression, extrasProgression, type RoleTier } from "@/data/training";
 import { useUser } from "@/context/UserContext";
 import RoleCard from "@/components/RoleCard";
 
 export default function Home() {
   const { user, roles, testResults, isLoading } = useUser();
+  const [basics, setBasics] = useState<RoleTier[]>(trainingProgression);
+  const [extras, setExtras] = useState<RoleTier[]>(extrasProgression);
   const [activeTab, setActiveTab] = useState<"basics" | "extras">("basics");
   const tabsRef = useRef<Record<string, HTMLButtonElement | null>>({});
   const [mounted, setMounted] = useState(false);
@@ -17,10 +19,25 @@ export default function Home() {
     return () => cancelAnimationFrame(id);
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/catalog", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { basics?: RoleTier[]; extras?: RoleTier[] } | null) => {
+        if (!active || !data) return;
+        if (Array.isArray(data.basics)) setBasics(data.basics);
+        if (Array.isArray(data.extras)) setExtras(data.extras);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   function getTierStatus(
     tierIndex: number,
   ): "locked" | "available" | "completed" {
-    const tier = trainingProgression[tierIndex];
+    const tier = basics[tierIndex];
 
     const hasRequiredRoles = tier.requiredRoles.every((role) =>
       roles.includes(role),
@@ -31,9 +48,12 @@ export default function Home() {
     // If user already has the role this tier grants, infer completion
     if (tier.grantsRole && roles.includes(tier.grantsRole)) return "completed";
 
-    if (tier.manuals.length === 0) return "available";
+    const testableManuals = tier.manuals.filter((m) =>
+      Boolean(m.testId ?? m.testHref),
+    );
+    if (testableManuals.length === 0) return "available";
 
-    const allPassed = tier.manuals.every(
+    const allPassed = testableManuals.every(
       (m) => testResults[m.id]?.passed,
     );
 
@@ -73,7 +93,7 @@ export default function Home() {
     );
   }
 
-  const firstAvailable = trainingProgression.findIndex(
+  const firstAvailable = basics.findIndex(
     (_, idx) => getTierStatus(idx) === "available",
   );
 
@@ -118,7 +138,7 @@ export default function Home() {
 
       {activeTab === "basics" ? (
         <div className="flex flex-col gap-2.5">
-          {trainingProgression.map((tier, i) => (
+          {basics.map((tier, i) => (
             <div
               key={tier.id}
               style={{
@@ -138,13 +158,16 @@ export default function Home() {
         </div>
       ) : (
         <div className="flex flex-col gap-2.5">
-          {extrasProgression.map((tier, i) => {
+          {extras.map((tier, i) => {
             const hasRequired = tier.requiredRoles.every((role) =>
               roles.includes(role),
             );
-            const allPassed = tier.manuals.length > 0 && tier.manuals.every(
-              (m) => testResults[m.id]?.passed,
+            const testableManuals = tier.manuals.filter((m) =>
+              Boolean(m.testId ?? m.testHref),
             );
+            const allPassed =
+              testableManuals.length > 0 &&
+              testableManuals.every((m) => testResults[m.id]?.passed);
             const status: "locked" | "available" | "completed" = !hasRequired
               ? "locked"
               : allPassed
