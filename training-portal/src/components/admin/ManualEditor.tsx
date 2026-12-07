@@ -27,6 +27,7 @@ import { transliterateToSlug } from "@/lib/cms/slug";
 import { checkTest } from "@/lib/cms/testValidation";
 import { pluralQuestions } from "@/lib/plural";
 import TestEditor from "./TestEditor";
+import VisualEditor, { type VisualEditorHandle } from "./editor/VisualEditor";
 
 interface ManualEditorProps {
   mode: "create" | "edit";
@@ -129,6 +130,9 @@ export default function ManualEditor({
 
   // Editor state
   const [layout, setLayout] = useState<LayoutMode>("split");
+  // The visual editor is the default; markdown is for people who know it.
+  const [editorMode, setEditorMode] = useState<"visual" | "markdown">("visual");
+  const visualRef = useRef<VisualEditorHandle>(null);
   const [pane, setPane] = useState<"article" | "test">("article");
   const [showTestProblems, setShowTestProblems] = useState(false);
   const [metaOpen, setMetaOpen] = useState(mode === "create");
@@ -194,8 +198,8 @@ export default function ManualEditor({
   // Live preview
   const deferredMarkdown = useDeferredValue(markdown);
   const previewHtml = useMemo(
-    () => parseManualMarkdown(deferredMarkdown),
-    [deferredMarkdown],
+    () => (editorMode === "markdown" ? parseManualMarkdown(deferredMarkdown) : ""),
+    [deferredMarkdown, editorMode],
   );
   const headingCount = useMemo(
     () => (previewHtml.match(/<h2[^>]*>/gi) ?? []).length,
@@ -260,6 +264,43 @@ export default function ManualEditor({
 
   function replacePlaceholder(token: string, replacement: string) {
     setMarkdown((prev) => prev.replace(token, replacement));
+  }
+
+  /** Uploads an image for the visual editor; the URL, or null after a toast. */
+  async function uploadFile(file: File): Promise<string | null> {
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/admin/uploads", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast("err", data.error ?? "Ошибка загрузки изображения");
+        return null;
+      }
+      return data.url as string;
+    } catch {
+      showToast("err", "Ошибка сети при загрузке");
+      return null;
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  /** The article text right now; the visual editor writes it out with a delay. */
+  function currentMarkdown(): string {
+    if (editorMode === "visual" && visualRef.current) return visualRef.current.flush();
+    return markdown;
+  }
+
+  function switchEditorMode() {
+    setMenuOpen(false);
+    if (editorMode === "visual") {
+      currentMarkdown();
+      setEditorMode("markdown");
+    } else {
+      setEditorMode("visual");
+    }
   }
 
   async function uploadImageFile(file: File) {
@@ -370,6 +411,7 @@ export default function ManualEditor({
         }
       }
 
+      const md = currentMarkdown();
       setSaving(action);
       try {
         const placement: ManualPlacement =
@@ -382,7 +424,7 @@ export default function ManualEditor({
             body: JSON.stringify({
               slug: slug.trim().toLowerCase(),
               title: title.trim(),
-              markdown,
+              markdown: md,
               status: action === "publish" ? "published" : "draft",
               placement,
               tierId: placement === "tier" ? tierId : null,
@@ -409,7 +451,7 @@ export default function ManualEditor({
               baseVersion: version,
               force: options?.force ?? false,
               title: title.trim(),
-              markdown,
+              markdown: md,
               placement,
               tierId: placement === "tier" ? tierId : null,
               test,
@@ -466,6 +508,7 @@ export default function ManualEditor({
       tierId,
       test,
       version,
+      editorMode,
       initialManual,
       router,
     ],
@@ -476,14 +519,18 @@ export default function ManualEditor({
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        if (mode === "create" || isDirty) {
+        // The visual editor may not have written out the last keystrokes yet.
+        const md = currentMarkdown();
+        const changed =
+          snapshotOf({ title, markdown: md, placementChoice, tierId, test }) !== savedSnapshot;
+        if (mode === "create" || changed) {
           void handleSave("save");
         }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSave, mode, isDirty]);
+  }, [handleSave, mode, title, placementChoice, tierId, test, savedSnapshot, editorMode]);
 
   function handlePublish() {
     void handleSave("publish");
@@ -670,7 +717,8 @@ export default function ManualEditor({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Layout mode */}
+            {/* Layout mode, for the markdown editor only */}
+            {editorMode === "markdown" && (
             <div className="flex overflow-hidden rounded-lg border border-border-military bg-bg-primary text-xs font-medium">
               {(
                 [
@@ -693,6 +741,7 @@ export default function ManualEditor({
                 </button>
               ))}
             </div>
+            )}
 
             <button
               type="button"
@@ -738,6 +787,15 @@ export default function ManualEditor({
                       }}
                     />
                   )}
+                  <MenuItem
+                    label={editorMode === "visual" ? "Редактировать как Markdown" : "Визуальный редактор"}
+                    hint={
+                      editorMode === "visual"
+                        ? "Исходный текст статьи — для тех, кто знает разметку"
+                        : "Вернуться к редактированию «как на портале»"
+                    }
+                    onClick={switchEditorMode}
+                  />
                   <MenuItem label="Скачать .md" onClick={handleDownloadMd} />
                   <MenuItem
                     label="Загрузить .md"
@@ -1004,6 +1062,20 @@ export default function ManualEditor({
       {pane === "test" ? (
         <div className="mx-auto max-w-3xl">
           <TestEditor test={test} onChange={setTest} showProblems={showTestProblems} />
+        </div>
+      ) : editorMode === "visual" ? (
+        <div className="mx-auto max-w-4xl">
+          <VisualEditor
+            ref={visualRef}
+            markdown={markdown}
+            onChange={setMarkdown}
+            animations={animations}
+            upload={uploadFile}
+          />
+          <p className="mt-2 text-center text-xs text-text-muted">
+            Статья выглядит так же, как на портале. Картинки можно вставлять из буфера или
+            перетаскивать в текст.
+          </p>
         </div>
       ) : (
         <>

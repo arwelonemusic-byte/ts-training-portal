@@ -509,3 +509,47 @@ body {
   background-color: #FFCA4F;
   border-color: #333;
 }
+
+/* ── Visual article editor (admin) ─────────────────────────────────── */
+
+.visual-editor {
+  outline: none;
+  min-height: 60vh;
+}
+
+.visual-editor p.is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--color-text-muted);
+}
+
+.visual-editor .ProseMirror-selectednode,
+.visual-editor img.ProseMirror-selectednode {
+  outline: 2px solid var(--color-accent-red);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* The portal opens pictures in a lightbox; in the editor they are selected. */
+.visual-editor img {
+  cursor: default;
+}
+
+/* Empty lines in examples and steps would otherwise collapse. */
+.visual-editor .example-block .example-line:empty::after,
+.visual-editor .procedure-block li:empty::after {
+  content: "…";
+  color: var(--color-text-muted);
+}
+
+.visual-editor table .selectedCell {
+  background: rgb(225 52 70 / 0.15);
+}
+
+.visual-editor .formation-card input,
+.visual-editor .formation-card textarea {
+  color: inherit;
+  font: inherit;
+}

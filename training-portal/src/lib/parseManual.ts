@@ -15,11 +15,12 @@ const innerMarked = new Marked({ gfm: true, breaks: false });
 function createRenderer(): Renderer {
   const renderer = new Renderer();
 
-  // Headings with auto-generated IDs
-  renderer.heading = function ({ text, depth }) {
+  // Headings with auto-generated IDs (from the plain text), with inline
+  // markup such as **bold** rendered.
+  renderer.heading = function ({ tokens, text, depth }) {
     const id = slugify(text);
     const tag = `h${depth}`;
-    return `<${tag} id="${id}">${text}</${tag}>\n`;
+    return `<${tag} id="${id}">${this.parser.parseInline(tokens)}</${tag}>\n`;
   };
 
   // Callouts
