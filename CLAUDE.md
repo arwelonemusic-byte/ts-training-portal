@@ -43,7 +43,7 @@ npm run build    # Production build
 npm start        # Serve production build
 ```
 
-**Architecture:** Next.js 16 App Router with Tailwind CSS 4. Content is hardcoded TypeScript; user progress is persisted in Neon Postgres.
+**Architecture:** Next.js 16 App Router with Tailwind CSS 4. Content (tabs, cards, articles, tests) lives in the CMS in PostgreSQL, seeded from TypeScript files; user progress is persisted in the same database.
 
 - `src/data/manuals.ts` — all manual content as markdown strings in `manualRegistry` keyed by ID (intro, rifleman, grenadier, ftl, landnav, convoy, rto)
 - `src/data/tests/*.ts`, `src/data/tests/index.ts`, `src/data/training.ts` — **seed data only**: copied once into the CMS on first start (tests into `cms_manuals.test`, tabs/cards into `cms_tabs`/`cms_tiers`). The live catalog, card roles and tests are edited in `/admin`.
@@ -95,7 +95,9 @@ When a new animation is created or updated in `animations/`, the rendered GIF mu
 
 ## Deployment
 
-- **Vercel**: ts-training-portal (Hobby tier, auto-deploys on push to master), URL: `https://ts-training-portal.vercel.app`
-- **Database**: Neon Postgres (free tier, AWS EU region)
-- **GitHub**: arwelonemusic-byte/TS-Training-Portal (private)
+- **Production**: `https://training.tacticalshift.ru`, self-hosted on the Selectel server (`ssh slotbot-msk`, behind Caddy). Systemd service `ts-training-portal` (user `tsweb`, `127.0.0.1:3002`), app at `/opt/ts-web/ts-training-portal/training-portal`, env in `/etc/ts-training-portal.env`. Pushing does **not** deploy.
+- **Deploy**: push to `master`, then `ssh slotbot-msk /opt/ts-web/deploy-training-portal.sh` (git pull, `npm ci`, build with the `NEXT_PUBLIC_*` vars, restart). Server setup, the deploy scripts and the Caddy config are documented in the local `D:\VSCode_devrma-reforger\selectel-server` folder (`SERVER_INVENTORY.md`, `server-snapshot/`).
+- **Database**: local PostgreSQL 14 on the same server, database `training_portal` (role `tsweb_portal`). Nightly `pg_dumpall` to `/var/backups/postgres/`; take a `pg_dump training_portal` before a release that migrates the CMS schema.
+- **GitHub**: arwelonemusic-byte/ts-training-portal (renamed from TS-Training-Portal)
 - **Git identity**: Alex / arwelonemusic@gmail.com
+- Vercel (`ts-training-portal.vercel.app`) and Neon are no longer used.
