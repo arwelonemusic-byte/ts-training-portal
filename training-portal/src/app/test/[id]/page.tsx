@@ -29,6 +29,7 @@ export default async function TestPage({
     id: q.id,
     question: q.question,
     options: q.options,
+    multiple: q.multiple === true,
   }));
 
   return <TestClient testId={id} title={manual.title} questions={questions} />;

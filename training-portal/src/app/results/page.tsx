@@ -1,13 +1,14 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import confetti from "canvas-confetti";
 
 interface ResultDetail {
   questionText: string;
-  selectedText: string;
+  /** The options the player picked: several on a multiple-answer question. */
+  selectedTexts: string[];
   isCorrect: boolean;
 }
 
@@ -20,11 +21,21 @@ interface ResultData {
   details: ResultDetail[];
 }
 
-/** The graded result the test page stored just before coming here. */
-function useResults(): ResultData | null {
+const noSubscribe = () => () => {};
+
+/**
+ * The graded result the test page stored just before coming here; undefined
+ * while rendering on the server, which cannot see sessionStorage.
+ */
+function useResults(): ResultData | null | undefined {
   const searchParams = useSearchParams();
   const testId = searchParams.get("test");
-  const stored = typeof window !== "undefined" ? sessionStorage.getItem("lastTestResult") : null;
+  const stored = useSyncExternalStore(
+    noSubscribe,
+    () => sessionStorage.getItem("lastTestResult"),
+    () => undefined,
+  );
+  if (stored === undefined) return undefined;
   if (!testId || !stored) return null;
 
   try {
@@ -37,9 +48,9 @@ function useResults(): ResultData | null {
       total: Number(result.total),
       passed: Boolean(result.passed),
       details: (result.details ?? []).map(
-        (d: { question: string; selectedText: string; isCorrect: boolean }) => ({
+        (d: { question: string; selectedTexts?: string[]; isCorrect: boolean }) => ({
           questionText: d.question,
-          selectedText: d.selectedText,
+          selectedTexts: Array.isArray(d.selectedTexts) ? d.selectedTexts : [],
           isCorrect: d.isCorrect,
         }),
       ),
@@ -51,6 +62,8 @@ function useResults(): ResultData | null {
 
 function ResultsContent() {
   const data = useResults();
+
+  if (data === undefined) return <ResultsLoading />;
 
   if (!data) {
     return (
@@ -220,16 +233,19 @@ function ResultsView({ data }: { data: ResultData }) {
               >
                 {d.questionText}
               </p>
-              <p
-                className="font-medium"
-                style={{
-                  fontSize: '14px',
-                  marginTop: '8px',
-                  color: d.isCorrect ? '#76e176' : '#E13346',
-                }}
-              >
-                {d.selectedText}
-              </p>
+              {(d.selectedTexts.length > 0 ? d.selectedTexts : ["—"]).map((text, j) => (
+                <p
+                  key={j}
+                  className="font-medium"
+                  style={{
+                    fontSize: '14px',
+                    marginTop: j === 0 ? '8px' : '4px',
+                    color: d.isCorrect ? '#76e176' : '#E13346',
+                  }}
+                >
+                  {text}
+                </p>
+              ))}
             </div>
           </div>
         ))}
@@ -273,15 +289,17 @@ function ResultsView({ data }: { data: ResultData }) {
   );
 }
 
+function ResultsLoading() {
+  return (
+    <div className="flex min-h-[50vh] items-center justify-center text-text-muted">
+      Загрузка результатов...
+    </div>
+  );
+}
+
 export default function ResultsPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="flex min-h-[50vh] items-center justify-center text-text-muted">
-          Загрузка результатов...
-        </div>
-      }
-    >
+    <Suspense fallback={<ResultsLoading />}>
       <ResultsContent />
     </Suspense>
   );

@@ -11,6 +11,8 @@ export interface PlayerQuestion {
   id: number;
   question: string;
   options: { key: string; text: string }[];
+  /** Several options can be right; the player is told so. */
+  multiple: boolean;
 }
 
 export default function TestClient({
@@ -27,8 +29,8 @@ export default function TestClient({
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState<Record<number, string>>({});
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [answers, setAnswers] = useState<Record<number, string | string[]>>({});
+  const [selected, setSelected] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [phase, setPhase] = useState<TransitionPhase>("idle");
   const timeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -41,7 +43,7 @@ export default function TestClient({
     (nextIndex: number) => {
       if (prefersReducedMotion) {
         setCurrentIndex(nextIndex);
-        setSelectedKey(null);
+        setSelected([]);
         return;
       }
 
@@ -50,7 +52,7 @@ export default function TestClient({
 
       timeoutRef.current = setTimeout(() => {
         setCurrentIndex(nextIndex);
-        setSelectedKey(null);
+        setSelected([]);
         // Start at offset position (no transition)
         setPhase("enter");
 
@@ -70,14 +72,25 @@ export default function TestClient({
   const isLast = currentIndex === total - 1;
   const progress = ((currentIndex + 1) / total) * 100;
 
+  const hasAnswer = selected.length > 0;
+
   function handleSelect(key: string) {
-    setSelectedKey(key);
+    if (!question.multiple) {
+      setSelected([key]);
+      return;
+    }
+    setSelected((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
   }
 
   async function handleNext() {
-    if (!selectedKey || isSubmitting) return;
+    if (!hasAnswer || isSubmitting) return;
 
-    const newAnswers = { ...answers, [question.id]: selectedKey };
+    const newAnswers = {
+      ...answers,
+      [question.id]: question.multiple ? selected : selected[0],
+    };
     setAnswers(newAnswers);
 
     if (isLast) {
@@ -161,13 +174,24 @@ export default function TestClient({
           {question.question}
         </h2>
 
+        {question.multiple && (
+          <p
+            className="font-medium"
+            style={{ marginTop: '-16px', fontSize: '15px', lineHeight: '22px', color: '#FFCA4F' }}
+          >
+            Можно выбрать несколько вариантов ответа
+          </p>
+        )}
+
         {/* Options */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {question.options.map((option) => {
-            const isSelected = selectedKey === option.key;
+            const isSelected = selected.includes(option.key);
             return (
               <button
                 key={option.key}
+                type="button"
+                aria-pressed={isSelected}
                 onClick={() => handleSelect(option.key)}
                 className={`test-answer-card text-left${isSelected ? ' selected' : ''}`}
                 style={{
@@ -193,7 +217,7 @@ export default function TestClient({
                     textTransform: 'uppercase',
                   }}
                 >
-                  {option.key}
+                  {question.multiple && isSelected ? "✓" : option.key}
                 </span>
 
                 {/* Answer text */}
@@ -218,14 +242,14 @@ export default function TestClient({
       <div style={{ marginTop: '32px' }}>
         <button
           onClick={handleNext}
-          disabled={!selectedKey || phase !== 'idle' || isSubmitting}
+          disabled={!hasAnswer || phase !== 'idle' || isSubmitting}
           className="w-full text-center text-[13px] font-black transition-all duration-150"
           style={{
             padding: '14px 16px',
             borderRadius: '8px',
-            backgroundColor: selectedKey ? '#E13346' : '#2a2a2a',
-            color: selectedKey ? 'white' : 'rgba(255,255,255,0.3)',
-            cursor: selectedKey ? 'pointer' : 'not-allowed',
+            backgroundColor: hasAnswer ? '#E13346' : '#2a2a2a',
+            color: hasAnswer ? 'white' : 'rgba(255,255,255,0.3)',
+            cursor: hasAnswer ? 'pointer' : 'not-allowed',
           }}
         >
           {isLast ? (isSubmitting ? "Отправка..." : "Завершить тест") : "Следующий вопрос"}

@@ -8,6 +8,7 @@ import { getAdminActor } from "@/lib/auth/admin";
 import type { RoleTier } from "@/data/training";
 import { getManualByTestId, getMergedCatalog } from "@/lib/cms/store";
 import { resultKey } from "@/lib/progress";
+import { isAnswerCorrect, selectedKeysOf } from "@/lib/cms/testValidation";
 
 /** Local dev without Discord: tests are graded but nothing is saved or sent. */
 const IS_DEV_MOCK =
@@ -53,16 +54,17 @@ export async function POST(request: NextRequest) {
 
   // Grade answers server-side
   const details = questions.map((q) => {
-    const selected = answers[String(q.id)];
-    const selectedKey = typeof selected === "string" ? selected : "";
-    const isCorrect = selectedKey === q.correctKey;
-    const selectedOption = q.options.find((o) => o.key === selectedKey);
+    const selectedKeys = selectedKeysOf(q, answers[String(q.id)]);
+    const selectedTexts = q.options
+      .filter((o) => selectedKeys.includes(o.key))
+      .map((o) => o.text);
     return {
       questionId: q.id,
       question: q.question,
-      selectedKey,
-      selectedText: selectedOption?.text ?? "—",
-      isCorrect,
+      multiple: q.multiple === true,
+      selectedKeys,
+      selectedTexts,
+      isCorrect: isAnswerCorrect(q, selectedKeys),
     };
   });
 

@@ -10,7 +10,15 @@ export interface CmsTestQuestion {
   id: number;
   question: string;
   options: { key: string; text: string }[];
-  correctKey: string;
+  /** The right option of a single-answer question. */
+  correctKey?: string;
+  /**
+   * A multiple-answer question: the player sees a hint and must pick exactly
+   * the options in `correctKeys`. Absent on single-answer questions, so tests
+   * saved before this existed stay valid.
+   */
+  multiple?: boolean;
+  correctKeys?: string[];
 }
 
 /** A certification test attached to an article. Its title is the article's. */

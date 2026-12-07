@@ -2,6 +2,7 @@
 
 import type { CmsTest, CmsTestQuestion } from "@/lib/cms/types";
 import {
+  correctKeysOf,
   MAX_OPTIONS,
   MIN_OPTIONS,
   OPTION_KEYS,
@@ -36,8 +37,75 @@ function blankQuestion(id: number): CmsTestQuestion {
 function questionProblem(q: CmsTestQuestion): string | null {
   if (!q.question.trim()) return "Введите текст вопроса";
   if (q.options.some((o) => !o.text.trim())) return "Заполните все варианты ответа";
-  if (!q.options.some((o) => o.key === q.correctKey)) return "Отметьте правильный ответ";
+  const correct = correctKeysOf(q);
+  if (!q.options.some((o) => correct.includes(o.key))) {
+    return q.multiple ? "Отметьте правильные ответы" : "Отметьте правильный ответ";
+  }
   return null;
+}
+
+/** Switches the question type, keeping the answers already marked where it can. */
+function withType(q: CmsTestQuestion, multiple: boolean): CmsTestQuestion {
+  const { correctKey, correctKeys, multiple: _wasMultiple, ...rest } = q;
+  void _wasMultiple;
+  if (multiple) {
+    return { ...rest, multiple: true, correctKeys: correctKey ? [correctKey] : correctKeys ?? [] };
+  }
+  // Back to one answer: the first marked option stays correct.
+  const first = q.options.find((o) => (correctKeys ?? []).includes(o.key))?.key;
+  return { ...rest, correctKey: first ?? correctKey ?? "" };
+}
+
+/** Marks or unmarks an option as correct. */
+function toggleCorrect(q: CmsTestQuestion, key: string): CmsTestQuestion {
+  if (!q.multiple) return { ...q, correctKey: key };
+  const keys = q.correctKeys ?? [];
+  return {
+    ...q,
+    correctKeys: keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key],
+  };
+}
+
+function TypeSwitch({
+  multiple,
+  index,
+  onChange,
+}: {
+  multiple: boolean;
+  index: number;
+  onChange: (multiple: boolean) => void;
+}) {
+  const choices = [
+    { value: false, label: "Один ответ" },
+    { value: true, label: "Несколько ответов" },
+  ];
+  return (
+    <div
+      role="radiogroup"
+      aria-label={`Тип вопроса ${index + 1}`}
+      className="flex rounded-lg border border-border-military p-0.5"
+    >
+      {choices.map((c) => {
+        const active = c.value === multiple;
+        return (
+          <button
+            key={c.label}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => !active && onChange(c.value)}
+            className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              active
+                ? "bg-accent-red/20 font-semibold text-text-primary"
+                : "text-text-muted hover:text-text-primary"
+            }`}
+          >
+            {c.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 export default function TestEditor({
@@ -163,6 +231,11 @@ export default function TestEditor({
                     <h3 className="flex-1 text-sm font-bold uppercase tracking-wider text-text-secondary">
                       Вопрос {index + 1}
                     </h3>
+                    <TypeSwitch
+                      multiple={q.multiple === true}
+                      index={index}
+                      onChange={(multiple) => updateQuestion(q.id, (x) => withType(x, multiple))}
+                    />
                     <button
                       type="button"
                       onClick={() => removeQuestion(q.id)}
@@ -187,26 +260,36 @@ export default function TestEditor({
 
                   <fieldset className="mt-3">
                     <legend className="mb-2 text-xs text-text-muted">
-                      Варианты ответа — отметьте правильный
+                      {q.multiple
+                        ? "Варианты ответа — отметьте все правильные. Ответ засчитается, только если игрок выберет все правильные и ни одного лишнего."
+                        : "Варианты ответа — отметьте правильный"}
                     </legend>
                     <div className="space-y-2">
                       {q.options.map((o, optIndex) => {
-                        const correct = o.key === q.correctKey;
+                        const correct = correctKeysOf(q).includes(o.key);
                         return (
                           <div key={o.key} className="flex items-center gap-2">
                             <label
-                              className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border text-sm font-bold uppercase transition-colors ${
+                              className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center border text-sm font-bold uppercase transition-colors ${
+                                q.multiple ? "rounded-md" : "rounded-full"
+                              } ${
                                 correct
                                   ? "border-success bg-success/20 text-[#76e176]"
                                   : "border-border-military text-text-secondary hover:border-text-muted"
                               }`}
-                              title={correct ? "Правильный ответ" : "Отметить как правильный"}
+                              title={
+                                correct
+                                  ? q.multiple
+                                    ? "Правильный ответ — нажмите, чтобы снять отметку"
+                                    : "Правильный ответ"
+                                  : "Отметить как правильный"
+                              }
                             >
                               <input
-                                type="radio"
+                                type={q.multiple ? "checkbox" : "radio"}
                                 name={`correct-${q.id}`}
                                 checked={correct}
-                                onChange={() => updateQuestion(q.id, (x) => ({ ...x, correctKey: o.key }))}
+                                onChange={() => updateQuestion(q.id, (x) => toggleCorrect(x, o.key))}
                                 className="sr-only"
                                 aria-label={`Вариант ${OPTION_KEYS[optIndex]} — правильный ответ`}
                               />
@@ -235,7 +318,9 @@ export default function TestEditor({
                                 updateQuestion(q.id, (x) => ({
                                   ...x,
                                   options: x.options.filter((y) => y.key !== o.key),
-                                  correctKey: x.correctKey === o.key ? "" : x.correctKey,
+                                  ...(x.multiple
+                                    ? { correctKeys: (x.correctKeys ?? []).filter((k) => k !== o.key) }
+                                    : { correctKey: x.correctKey === o.key ? "" : x.correctKey }),
                                 }))
                               }
                               disabled={q.options.length <= MIN_OPTIONS}

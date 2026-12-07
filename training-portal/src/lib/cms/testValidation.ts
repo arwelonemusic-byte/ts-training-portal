@@ -35,7 +35,13 @@ export function checkTest(input: unknown): TestCheck {
       question?: unknown;
       options?: unknown;
       correctKey?: unknown;
+      multiple?: unknown;
+      correctKeys?: unknown;
     };
+    const multiple = item.multiple === true;
+    const wanted = multiple
+      ? new Set(Array.isArray(item.correctKeys) ? item.correctKeys : [])
+      : new Set([item.correctKey]);
     const text = typeof item.question === "string" ? item.question.trim() : "";
     if (!text) return { ok: false, error: `Вопрос ${n}: введите текст вопроса` };
 
@@ -50,7 +56,8 @@ export function checkTest(input: unknown): TestCheck {
       };
     }
 
-    let correctKey: string | null = null;
+    // The correct answers follow their options when keys are renumbered.
+    const correct: string[] = [];
     const options: CmsTestQuestion["options"] = [];
     for (const [optIndex, o] of item.options.entries()) {
       const opt = (o ?? {}) as { key?: unknown; text?: unknown };
@@ -59,17 +66,26 @@ export function checkTest(input: unknown): TestCheck {
         return { ok: false, error: `Вопрос ${n}: заполните все варианты ответа` };
       }
       const key = OPTION_KEYS[optIndex];
-      if (opt.key === item.correctKey) correctKey = key;
+      if (typeof opt.key === "string" && wanted.has(opt.key)) correct.push(key);
       options.push({ key, text: optText });
     }
-    if (!correctKey) {
-      return { ok: false, error: `Вопрос ${n}: отметьте правильный ответ` };
+    if (correct.length === 0) {
+      return {
+        ok: false,
+        error: multiple
+          ? `Вопрос ${n}: отметьте правильные ответы`
+          : `Вопрос ${n}: отметьте правильный ответ`,
+      };
     }
 
     let id = Number.isInteger(item.id) ? Number(item.id) : 0;
     if (id <= 0 || seenIds.has(id)) id = 0; // assigned below
     if (id) seenIds.add(id);
-    questions.push({ id, question: text, options, correctKey });
+    questions.push(
+      multiple
+        ? { id, question: text, options, multiple: true, correctKeys: correct }
+        : { id, question: text, options, correctKey: correct[0] },
+    );
   }
 
   // New questions get ids after the highest one in use.
@@ -87,6 +103,34 @@ export function checkTest(input: unknown): TestCheck {
   }
 
   return { ok: true, test: { passThreshold: threshold, questions } };
+}
+
+/** Every option a question accepts: one for single-answer questions. */
+export function correctKeysOf(q: CmsTestQuestion): string[] {
+  if (q.multiple) return q.correctKeys ?? [];
+  return q.correctKey ? [q.correctKey] : [];
+}
+
+/**
+ * The options a player picked, from a submitted answer (one key, or a list
+ * for a multiple-answer question): unknown keys and repeats are dropped.
+ */
+export function selectedKeysOf(q: CmsTestQuestion, answer: unknown): string[] {
+  const raw: unknown[] = q.multiple ? (Array.isArray(answer) ? answer : []) : [answer];
+  return q.options.map((o) => o.key).filter((k) => raw.includes(k));
+}
+
+/**
+ * Right only if the player picked exactly the correct options: for a
+ * multiple-answer question, missing one or adding a wrong one fails it.
+ */
+export function isAnswerCorrect(q: CmsTestQuestion, selected: string[]): boolean {
+  const correct = correctKeysOf(q);
+  return (
+    correct.length > 0 &&
+    selected.length === correct.length &&
+    correct.every((k) => selected.includes(k))
+  );
 }
 
 /** About 80 % of the questions, rounded up, but at least 1. */
