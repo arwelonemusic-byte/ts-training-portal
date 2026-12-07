@@ -46,9 +46,9 @@ npm start        # Serve production build
 **Architecture:** Next.js 16 App Router with Tailwind CSS 4. Content is hardcoded TypeScript; user progress is persisted in Neon Postgres.
 
 - `src/data/manuals.ts` — all manual content as markdown strings in `manualRegistry` keyed by ID (intro, rifleman, grenadier, ftl, landnav, convoy, rto)
-- `src/data/tests/*.ts` — one test file per manual (intro.ts, rifleman.ts, etc.) with `questions` array and `PASS_THRESHOLD`
-- `src/data/tests/index.ts` — test registry mapping IDs to configs
-- `src/data/training.ts` — role progression tiers (Basic → Rifleman → Grenadier → FTL → SL → PL) with required Discord roles and manual lists
+- `src/data/tests/*.ts`, `src/data/tests/index.ts`, `src/data/training.ts` — **seed data only**: copied once into the CMS on first start (tests into `cms_manuals.test`, tabs/cards into `cms_tabs`/`cms_tiers`). The live catalog, card roles and tests are edited in `/admin`.
+- `src/lib/cms/store.ts` — `getMergedCatalog()` (home page tabs → cards → published articles), `getManualByTestId()`
+- `src/lib/progress.ts` — card status (locked/available/completed); test results are keyed by `testId`
 - `src/data/mock-presets.ts` — simulated user states for dev testing (dropdown in nav)
 - `src/lib/parseManual.ts` — markdown-to-HTML parser with custom `marked` renderer (callouts, example blocks, procedure steps, formation cards)
 - `src/components/MarkdownManual.tsx` — renders parsed HTML with lightbox for images
@@ -78,10 +78,12 @@ npm start        # Serve production build
 **Env vars (Selectel `/etc/ts-training-portal.env`):** `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_GUILD_ID`, `DISCORD_BOT_TOKEN`, `DISCORD_WEBHOOK_URL`, `DISCORD_ROLE_MAP` (JSON id→name), `DISCORD_APP_ID`, `TS_AUTH_SECRET`, `AUTH_COOKIE_DOMAIN`, `POSTGRES_URL`, `NEXT_PUBLIC_BASE_URL`, `ADMIN_IDS` (comma-separated Discord user IDs), `ADMIN_ROLES` (optional comma-separated role names), `PORTAL_UPLOADS_DIR` (defaults to `.data/uploads` locally; `/var/lib/ts-training-portal/uploads` in prod)
 
 **CMS (`/admin`):**
-- Built-in Markdown CMS backed by PostgreSQL tables (`cms_tiers`, `cms_manuals`, `cms_manual_revisions` in `src/lib/db/schema.sql`, auto-created & seeded from `src/data/manuals.ts` on first access) with a local dev JSON fallback (`training-portal/.data/cms.json` when `POSTGRES_URL` is unset).
+- CMS backed by PostgreSQL tables (`cms_tabs`, `cms_tiers`, `cms_manuals`, `cms_manual_revisions`, `cms_meta` in `src/lib/db/schema.sql`), auto-created, migrated and seeded on first access by `src/lib/cms/pgStore.ts`; one-time seeds are recorded in `cms_meta` so deleted things are not re-seeded. Local dev JSON fallback: `training-portal/.data/cms.json` when `POSTGRES_URL` is unset (`fileStore.ts` upgrades old files on read).
 - `/admin` and `/api/admin/*` are gated by `ADMIN_IDS` / `ADMIN_ROLES` via `src/lib/auth/admin.ts` (`NEXT_PUBLIC_MOCK_MODE=true` allows local dev access when `NODE_ENV !== "production"`).
-- Features: split-pane Markdown editor with live `parseManualMarkdown()` preview, snippet toolbar + formation GIF picker, image/GIF paste & drag-and-drop uploads (`/uploads/[...path]`), Draft/Published status, `.md` download/upload, custom «Допы» cards, and revision history with 1-click rollback.
-- Core manuals (`is_core = true`) stay linked to `src/data/tests/*.ts`; newly created read-only articles (`testId = null`) render cleanly without blocking tier completion.
+- Article list mirrors the home page: tabs → cards → articles, drag to reorder (`@dnd-kit`), card settings include Discord roles (required, granted by the bot, completion role, in-game confirmation). Structure changes apply immediately.
+- Article editor: visual (TipTap) by default, Markdown under «Ещё». Storage stays markdown: `src/components/admin/editor/` loads `parseManualMarkdown()` HTML into custom nodes (`schema.ts`) and serializes back (`markdown.ts`). `npm test` runs a round-trip test over all seeded manuals — run it after changing the renderer or the editor nodes.
+- Save vs publish: saving a published article stores a pending `draft`; players see it only after «Опубликовать». Each save sends `baseVersion`; a stale one gets 409 (conflict banner). The test is part of the article and goes through the same flow (`TestEditor.tsx`, validated by `src/lib/cms/testValidation.ts`).
+- Correct answers never reach the browser: `/test/[id]` strips them and `/api/test-results` grades on the server.
 
 **Assets:** Formation GIFs in `public/animations/`. Manual images organized by manual in `public/manuals/{manual-id}/`, plus CMS uploads under `PORTAL_UPLOADS_DIR` (`/uploads/...`). Logo SVG at `public/logo-icon.svg`.
 
