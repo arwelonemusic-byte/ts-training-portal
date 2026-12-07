@@ -64,6 +64,7 @@ interface TierRow {
   grants_role: string | null;
   bot_roles: string[] | string;
   requires_in_game_confirmation: boolean;
+  hidden: boolean;
   sort_order: number;
   created_at: Date | string;
   updated_at: Date | string;
@@ -96,6 +97,7 @@ const TIER_COLS = [
   "grants_role",
   "bot_roles",
   "requires_in_game_confirmation",
+  "hidden",
   "sort_order",
   "created_at",
   "updated_at",
@@ -186,6 +188,7 @@ function mapTier(row: TierRow): CmsTier {
     grantsRole: row.grants_role,
     botRoles: parseJson<string[]>(row.bot_roles) ?? [],
     requiresInGameConfirmation: Boolean(row.requires_in_game_confirmation),
+    hidden: Boolean(row.hidden),
     sortOrder: Number(row.sort_order),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
@@ -235,7 +238,8 @@ async function initSchemaAndSeed(): Promise<void> {
       ADD COLUMN IF NOT EXISTS tab_id VARCHAR(64) NOT NULL DEFAULT 'extras',
       ADD COLUMN IF NOT EXISTS grants_role TEXT,
       ADD COLUMN IF NOT EXISTS bot_roles JSONB NOT NULL DEFAULT '[]'::jsonb,
-      ADD COLUMN IF NOT EXISTS requires_in_game_confirmation BOOLEAN NOT NULL DEFAULT FALSE
+      ADD COLUMN IF NOT EXISTS requires_in_game_confirmation BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE
   `;
 
   await sql`
@@ -631,13 +635,13 @@ export const pgCmsStore: CmsStore = {
     const rows = (await sql`
       INSERT INTO cms_tiers (
         id, tab_id, title, description, required_roles, grants_role, bot_roles,
-        requires_in_game_confirmation, sort_order
+        requires_in_game_confirmation, hidden, sort_order
       )
       VALUES (
         ${input.id}, ${input.tabId}, ${input.title}, ${input.description},
         ${JSON.stringify(input.requiredRoles)}::jsonb, ${input.grantsRole},
         ${JSON.stringify(input.botRoles)}::jsonb, ${input.requiresInGameConfirmation},
-        ${input.sortOrder}
+        ${input.hidden}, ${input.sortOrder}
       )
       RETURNING ${sql(TIER_COLS)}
     `) as TierRow[];
@@ -662,6 +666,7 @@ export const pgCmsStore: CmsStore = {
         grants_role = ${input.grantsRole},
         bot_roles = ${JSON.stringify(input.botRoles)}::jsonb,
         requires_in_game_confirmation = ${input.requiresInGameConfirmation},
+        hidden = ${input.hidden},
         updated_at = NOW()
       WHERE id = ${id}
       RETURNING ${sql(TIER_COLS)}

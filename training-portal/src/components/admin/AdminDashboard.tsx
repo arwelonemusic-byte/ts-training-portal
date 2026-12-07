@@ -249,6 +249,28 @@ export default function AdminDashboard({
     return null;
   }
 
+  async function setCardHidden(tier: CmsTier, hidden: boolean) {
+    const before = tiers;
+    setTiers((prev) => prev.map((t) => (t.id === tier.id ? { ...t, hidden } : t)));
+    const settings: TierSettings = {
+      tabId: tier.tabId,
+      title: tier.title,
+      description: tier.description,
+      requiredRoles: tier.requiredRoles,
+      grantsRole: tier.grantsRole,
+      botRoles: tier.botRoles,
+      requiresInGameConfirmation: tier.requiresInGameConfirmation,
+      hidden,
+    };
+    const ok = await apply(
+      send(`/api/admin/tiers/${encodeURIComponent(tier.id)}`, "PUT", settings),
+      () => setTiers(before),
+    );
+    if (ok) {
+      setNotice(hidden ? `«${tier.title}» скрыта с портала` : `«${tier.title}» снова на портале`);
+    }
+  }
+
   // ── Articles ────────────────────────────────────────────────────────
 
   async function reorderArticles(tierId: string, slugs: string[]) {
@@ -331,18 +353,31 @@ export default function AdminDashboard({
   function renderCard(tier: CmsTier) {
     const items = manualsIn(tier.id);
     const published = items.some((m) => m.status === "published");
-    const hidden = !published && !tier.description.trim();
+    const empty = !published && !tier.description.trim();
     return (
       <SortableItem key={tier.id} id={tier.id}>
-        <section className="rounded-2xl border border-border-military bg-bg-card p-3">
+        <section
+          className={`rounded-2xl border p-3 ${
+            tier.hidden
+              ? "border-dashed border-border-military bg-bg-card/50"
+              : "border-border-military bg-bg-card"
+          }`}
+        >
           <div className="flex flex-wrap items-center gap-2">
             <DragHandle label={`Переместить карточку «${tier.title}»`} />
             <div className="min-w-0 flex-1">
               <h3
-                className="text-lg font-bold text-text-primary"
+                className={`flex flex-wrap items-center gap-2 text-lg font-bold ${
+                  tier.hidden ? "text-text-secondary" : "text-text-primary"
+                }`}
                 style={{ fontFamily: "var(--font-roboto-slab), serif" }}
               >
                 {tier.title}
+                {tier.hidden && (
+                  <span className="rounded-full border border-accent-amber/50 px-2 py-0.5 font-sans text-[11px] font-semibold text-accent-amber">
+                    Скрыта с портала
+                  </span>
+                )}
               </h3>
               <p className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-muted">
                 <span>
@@ -351,7 +386,7 @@ export default function AdminDashboard({
                     : "Открыта всем"}
                 </span>
                 {tier.botRoles.length > 0 && <span>Выдаёт: {tier.botRoles.join(", ")}</span>}
-                {hidden && (
+                {empty && !tier.hidden && (
                   <span className="text-accent-amber">
                     Скрыта от игроков: нет опубликованных статей
                   </span>
@@ -364,6 +399,18 @@ export default function AdminDashboard({
             >
               + Статья
             </Link>
+            <button
+              type="button"
+              onClick={() => void setCardHidden(tier, !tier.hidden)}
+              title={
+                tier.hidden
+                  ? "Вернуть карточку на главную"
+                  : "Временно убрать карточку с главной, ничего не удаляя"
+              }
+              className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-2.5 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
+            >
+              {tier.hidden ? "Показать" : "Скрыть"}
+            </button>
             <button
               type="button"
               onClick={() => setDialog({ tier })}

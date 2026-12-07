@@ -55,6 +55,7 @@ export async function parseTierSettings(
       grantsRole: grantsRole || null,
       botRoles: roleList(b.botRoles),
       requiresInGameConfirmation: b.requiresInGameConfirmation === true,
+      hidden: b.hidden === true,
     },
   };
 }

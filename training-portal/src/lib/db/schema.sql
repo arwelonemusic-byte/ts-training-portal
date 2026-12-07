@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS cms_tiers (
   grants_role    TEXT,                                -- having it marks the card passed
   bot_roles      JSONB NOT NULL DEFAULT '[]'::jsonb,  -- assigned when all tests pass
   requires_in_game_confirmation BOOLEAN NOT NULL DEFAULT FALSE,
+  hidden         BOOLEAN NOT NULL DEFAULT FALSE,             -- left out of the portal for now
   sort_order     INTEGER NOT NULL DEFAULT 100,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()

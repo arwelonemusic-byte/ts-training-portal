@@ -29,7 +29,7 @@ interface LegacyFileDb {
   manuals?: (Partial<CmsManual> & { slug: string })[];
   revisions?: CmsManualRevision[];
   tabs?: CmsTab[];
-  tiers?: CmsTier[];
+  tiers?: (Omit<CmsTier, "hidden"> & { hidden?: boolean })[];
   customTiers?: {
     id: string;
     title: string;
@@ -59,7 +59,7 @@ function upgrade(parsed: LegacyFileDb): FileDbShape {
   // Before tabs existed, the core cards lived in code and only custom
   // «Допы» cards were stored here.
   const tabs = parsed.tabs ?? buildSeedTabs(now);
-  const tiers = parsed.tiers ?? [
+  const storedTiers: (Omit<CmsTier, "hidden"> & { hidden?: boolean })[] = parsed.tiers ?? [
     ...buildSeedTiers(now),
     ...(parsed.customTiers ?? []).map((t) => ({
       ...t,
@@ -69,6 +69,8 @@ function upgrade(parsed: LegacyFileDb): FileDbShape {
       requiresInGameConfirmation: false,
     })),
   ];
+  // Cards saved before hiding existed are visible.
+  const tiers: CmsTier[] = storedTiers.map((t) => ({ ...t, hidden: t.hidden ?? false }));
 
   const manuals = (parsed.manuals ?? []).map((m): CmsManual => {
     const testId = m.testId ?? null;

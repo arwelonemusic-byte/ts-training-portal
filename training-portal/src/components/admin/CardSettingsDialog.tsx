@@ -92,6 +92,7 @@ export default function CardSettingsDialog({
   const [botRoles, setBotRoles] = useState<string[]>(tier?.botRoles ?? []);
   const [grantsRole, setGrantsRole] = useState(tier?.grantsRole ?? "");
   const [inGame, setInGame] = useState(tier?.requiresInGameConfirmation ?? false);
+  const [hidden, setHidden] = useState(tier?.hidden ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -121,6 +122,7 @@ export default function CardSettingsDialog({
       grantsRole: grantsRole || null,
       botRoles,
       requiresInGameConfirmation: inGame,
+      hidden,
     });
     setBusy(false);
     if (err) setError(err);
@@ -175,6 +177,39 @@ export default function CardSettingsDialog({
               ))}
             </select>
           </Field>
+        </div>
+
+        <div
+          className={`mt-4 flex items-start gap-3 rounded-xl border p-3 ${
+            hidden ? "border-accent-amber/50 bg-accent-amber/10" : "border-border-subtle"
+          }`}
+        >
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!hidden}
+            aria-labelledby="card-visible-label"
+            onClick={() => setHidden((h) => !h)}
+            className={`relative mt-0.5 h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors ${
+              hidden ? "bg-border-military" : "bg-success"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
+                hidden ? "left-0.5" : "left-[18px]"
+              }`}
+            />
+          </button>
+          <span>
+            <span id="card-visible-label" className="block text-sm font-semibold text-text-primary">
+              {hidden ? "Скрыта с портала" : "Показывается на портале"}
+            </span>
+            <span className="block text-xs text-text-muted">
+              {hidden
+                ? "Игроки не видят карточку, пока вы её не покажете. Статьи по-прежнему открываются по прямой ссылке, но сдача их тестов не выдаёт роли карточки."
+                : "Выключите, чтобы временно убрать карточку с главной, ничего не удаляя."}
+            </span>
+          </span>
         </div>
 
         <div className="mt-4">

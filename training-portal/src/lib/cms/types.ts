@@ -90,6 +90,8 @@ export interface CmsTier {
   /** Roles the bot assigns once every test in the card is passed. */
   botRoles: string[];
   requiresInGameConfirmation: boolean;
+  /** Temporarily left out of the portal; its articles stay reachable by link. */
+  hidden: boolean;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -145,6 +147,7 @@ export interface TierSettings {
   grantsRole: string | null;
   botRoles: string[];
   requiresInGameConfirmation: boolean;
+  hidden: boolean;
 }
 
 export interface CmsStore {
@@ -219,6 +222,7 @@ export function buildSeedTiers(now: string): CmsTier[] {
       grantsRole: t.grantsRole,
       botRoles: [...(t.botRoles ?? [])],
       requiresInGameConfirmation: t.requiresInGameConfirmation,
+      hidden: false,
       sortOrder: (index + 1) * 10,
       createdAt: now,
       updatedAt: now,

@@ -35,8 +35,9 @@ export interface CatalogTab {
 
 /**
  * The home page as players see it: tabs, their cards in order, and each
- * card's published articles in order. A card with no published article and
- * no description is left out.
+ * card's published articles in order. A hidden card, and one with no
+ * published article and no description, is left out, and so is a tab left
+ * with no cards.
  */
 export async function getMergedCatalog(options?: {
   includeDrafts?: boolean;
@@ -68,7 +69,7 @@ export async function getMergedCatalog(options?: {
       id: tab.id,
       title: tab.title,
       tiers: tiers
-        .filter((t) => t.tabId === tab.id)
+        .filter((t) => t.tabId === tab.id && (includeDrafts || !t.hidden))
         .map(
           (t): RoleTier => ({
             id: t.id,
@@ -84,7 +85,9 @@ export async function getMergedCatalog(options?: {
         .filter(
           (t) => includeDrafts || t.manuals.length > 0 || t.description.trim() !== "",
         ),
-    })),
+    }))
+      // A tab with nothing to show is left out too.
+      .filter((tab) => includeDrafts || tab.tiers.length > 0),
   };
 }
 
