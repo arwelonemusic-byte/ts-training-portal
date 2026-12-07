@@ -12,10 +12,12 @@ export async function GET() {
 
   // Re-fetch roles from Discord so changes apply on page refresh
   let roles = session.roles;
+  let roleIds: string[] = [];
   let displayName = session.displayName;
   try {
     const guildId = process.env.DISCORD_GUILD_ID!;
     const member = await fetchGuildMemberByBot(session.userId, guildId);
+    roleIds = member.roles;
     roles = mapRoleIdsToNames(member.roles);
     if (member.nick) {
       displayName = member.nick;
@@ -36,7 +38,7 @@ export async function GET() {
       displayName,
       avatar: session.avatar,
       roles,
-      isAdmin: isAdminCheck(session.userId, roles),
+      isAdmin: isAdminCheck(session.userId, roles, roleIds),
     },
   });
 

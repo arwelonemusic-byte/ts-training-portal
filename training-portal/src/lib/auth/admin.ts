@@ -21,18 +21,29 @@ function getAdminIds(): string[] {
   return parseList(process.env.ADMIN_IDS ?? process.env.HUB_ADMIN_IDS);
 }
 
+/** Role names, or Discord role IDs (any role, not only those in DISCORD_ROLE_MAP). */
 function getAdminRoles(): string[] {
   return parseList(process.env.ADMIN_ROLES ?? process.env.HUB_ADMIN_ROLES);
 }
 
-export function isAdminCheck(userId: string, roles: string[]): boolean {
+const isRoleId = (entry: string) => /^\d{17,20}$/.test(entry);
+
+/**
+ * `roles` are the member's role names (from DISCORD_ROLE_MAP); `roleIds` are
+ * their raw Discord role IDs, needed for ADMIN_ROLES entries given as IDs.
+ */
+export function isAdminCheck(userId: string, roles: string[], roleIds: string[] = []): boolean {
   const adminIds = getAdminIds();
   if (adminIds.includes(userId)) return true;
 
   const adminRoles = getAdminRoles();
   if (adminRoles.length === 0) return false;
 
-  return roles.some((r) => adminRoles.some((t) => roleKey(t) === roleKey(r)));
+  return adminRoles.some((entry) =>
+    isRoleId(entry)
+      ? roleIds.includes(entry)
+      : roles.some((r) => roleKey(entry) === roleKey(r)),
+  );
 }
 
 function isDevMockAllowed(): boolean {
@@ -54,18 +65,22 @@ export async function getAdminActor(): Promise<AdminActor | null> {
   const session = await safeGetSession();
   if (session) {
     let roles = session.roles ?? [];
+    let roleIds: string[] = [];
+    // Roles are checked live, so taking a role away in Discord takes effect
+    // on the next request.
     if (!isAdminCheck(session.userId, roles) && getAdminRoles().length > 0) {
       const guildId = process.env.DISCORD_GUILD_ID;
       if (guildId && process.env.DISCORD_BOT_TOKEN) {
         try {
           const member = await fetchGuildMemberByBot(session.userId, guildId);
+          roleIds = member.roles;
           roles = mapRoleIdsToNames(member.roles);
         } catch {
           // Fall back to session roles
         }
       }
     }
-    if (!isAdminCheck(session.userId, roles)) {
+    if (!isAdminCheck(session.userId, roles, roleIds)) {
       return null;
     }
     return {
