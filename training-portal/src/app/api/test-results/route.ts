@@ -53,22 +53,11 @@ export async function POST(request: NextRequest) {
   const { questions, passThreshold } = manual.test;
 
   // Grade answers server-side
-  const details = questions.map((q) => {
-    const selectedKeys = selectedKeysOf(q, answers[String(q.id)]);
-    const selectedTexts = q.options
-      .filter((o) => selectedKeys.includes(o.key))
-      .map((o) => o.text);
-    return {
-      questionId: q.id,
-      question: q.question,
-      multiple: q.multiple === true,
-      selectedKeys,
-      selectedTexts,
-      isCorrect: isAnswerCorrect(q, selectedKeys),
-    };
-  });
-
-  const score = details.filter((d) => d.isCorrect).length;
+  // Only the score goes back: which questions were wrong stays on the
+  // server, so a player can't work out the answers by retaking the test.
+  const score = questions.filter((q) =>
+    isAnswerCorrect(q, selectedKeysOf(q, answers[String(q.id)])),
+  ).length;
   const total = questions.length;
   const passed = score >= passThreshold;
   const response = {
@@ -78,7 +67,6 @@ export async function POST(request: NextRequest) {
     score,
     total,
     passed,
-    details,
   };
 
   if (!session) {

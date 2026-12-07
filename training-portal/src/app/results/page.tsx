@@ -5,20 +5,12 @@ import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import confetti from "canvas-confetti";
 
-interface ResultDetail {
-  questionText: string;
-  /** The options the player picked: several on a multiple-answer question. */
-  selectedTexts: string[];
-  isCorrect: boolean;
-}
-
 interface ResultData {
   title: string;
   manualId: string | null;
   score: number;
   total: number;
   passed: boolean;
-  details: ResultDetail[];
 }
 
 const noSubscribe = () => () => {};
@@ -47,13 +39,6 @@ function useResults(): ResultData | null | undefined {
       score: Number(result.score),
       total: Number(result.total),
       passed: Boolean(result.passed),
-      details: (result.details ?? []).map(
-        (d: { question: string; selectedTexts?: string[]; isCorrect: boolean }) => ({
-          questionText: d.question,
-          selectedTexts: Array.isArray(d.selectedTexts) ? d.selectedTexts : [],
-          isCorrect: d.isCorrect,
-        }),
-      ),
     };
   } catch {
     return null;
@@ -85,7 +70,7 @@ function ResultsContent() {
 }
 
 function ResultsView({ data }: { data: ResultData }) {
-  const { title, manualId, score, total, passed, details } = data;
+  const { title, manualId, score, total, passed } = data;
   const [displayScore, setDisplayScore] = useState(0);
 
   useEffect(() => {
@@ -190,65 +175,6 @@ function ResultsView({ data }: { data: ResultData }) {
         >
           {displayScore} / {total}
         </p>
-      </div>
-
-      {/* Breakdown */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '32px' }}>
-        {details.map((d, i) => (
-          <div
-            key={i}
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '16px',
-              padding: '20px',
-              borderRadius: '8px',
-              backgroundColor: '#2a2a2a',
-              animation: `resultItemIn 350ms cubic-bezier(0.25, 1, 0.5, 1) ${400 + i * 50}ms both`,
-            }}
-          >
-            {/* Status badge */}
-            <span
-              className="shrink-0 font-bold"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: '32px',
-                height: '32px',
-                borderRadius: '8px',
-                fontSize: '16px',
-                backgroundColor: d.isCorrect ? '#3a9e5c' : '#E13346',
-                color: 'white',
-              }}
-            >
-              {d.isCorrect ? "✓" : "✗"}
-            </span>
-
-            {/* Question + answer */}
-            <div style={{ flex: '1 1 0', paddingTop: '5px', paddingBottom: '5px' }}>
-              <p
-                className="font-medium"
-                style={{ fontSize: '16px', lineHeight: '22px', color: 'white' }}
-              >
-                {d.questionText}
-              </p>
-              {(d.selectedTexts.length > 0 ? d.selectedTexts : ["—"]).map((text, j) => (
-                <p
-                  key={j}
-                  className="font-medium"
-                  style={{
-                    fontSize: '14px',
-                    marginTop: j === 0 ? '8px' : '4px',
-                    color: d.isCorrect ? '#76e176' : '#E13346',
-                  }}
-                >
-                  {text}
-                </p>
-              ))}
-            </div>
-          </div>
-        ))}
       </div>
 
       {/* Actions */}
