@@ -24,6 +24,9 @@ import type {
   ManualStatus,
 } from "@/lib/cms/types";
 import { transliterateToSlug } from "@/lib/cms/slug";
+import { checkTest } from "@/lib/cms/testValidation";
+import { pluralQuestions } from "@/lib/plural";
+import TestEditor from "./TestEditor";
 
 interface ManualEditorProps {
   mode: "create" | "edit";
@@ -126,6 +129,8 @@ export default function ManualEditor({
 
   // Editor state
   const [layout, setLayout] = useState<LayoutMode>("split");
+  const [pane, setPane] = useState<"article" | "test">("article");
+  const [showTestProblems, setShowTestProblems] = useState(false);
   const [metaOpen, setMetaOpen] = useState(mode === "create");
   const [formationMenuOpen, setFormationMenuOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -351,6 +356,16 @@ export default function ManualEditor({
         if (mode === "create" && !slug.trim()) {
           showToast("err", "Укажите адрес страницы");
           setMetaOpen(true);
+          return;
+        }
+      }
+
+      if (action !== "discard") {
+        const check = checkTest(test);
+        if (!check.ok) {
+          showToast("err", `Тест: ${check.error}`);
+          setPane("test");
+          setShowTestProblems(true);
           return;
         }
       }
@@ -956,6 +971,42 @@ export default function ManualEditor({
         </div>
       )}
 
+      {/* Article / test switch */}
+      <div role="tablist" aria-label="Что редактировать" className="mb-3 flex gap-1 border-b border-border-military">
+        {(
+          [
+            ["article", "Статья"],
+            [
+              "test",
+              test
+                ? `Тест · ${pluralQuestions(test.questions.length)}`
+                : "Тест",
+            ],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={pane === value}
+            onClick={() => setPane(value)}
+            className={`cursor-pointer border-b-2 px-4 pb-2 pt-1 text-sm font-semibold transition-colors ${
+              pane === value
+                ? "border-accent-red text-text-primary"
+                : "border-transparent text-text-muted hover:text-text-primary"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {pane === "test" ? (
+        <div className="mx-auto max-w-3xl">
+          <TestEditor test={test} onChange={setTest} showProblems={showTestProblems} />
+        </div>
+      ) : (
+        <>
       {/* Snippet Toolbar */}
       {layout !== "preview" && (
         <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-border-military bg-bg-card px-3 py-2">
@@ -1092,6 +1143,9 @@ export default function ManualEditor({
           </div>
         )}
       </div>
+
+        </>
+      )}
 
       {/* Revision History Drawer */}
       {historyOpen && (

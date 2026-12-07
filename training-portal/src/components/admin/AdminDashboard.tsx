@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { CmsManual, CmsTab, CmsTier, TierSettings } from "@/lib/cms/types";
+import { pluralQuestions } from "@/lib/plural";
 import CardSettingsDialog from "./CardSettingsDialog";
 import { DragHandle, SortableItem, SortableList } from "./Sortable";
 
@@ -33,14 +34,6 @@ function formatWhen(iso: string): string {
     month: "2-digit",
     year: "numeric",
   }).format(new Date(iso));
-}
-
-function pluralQuestions(n: number): string {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return `${n} вопрос`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${n} вопроса`;
-  return `${n} вопросов`;
 }
 
 async function send(url: string, method: string, body?: unknown): Promise<string | null> {
