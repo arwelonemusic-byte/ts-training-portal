@@ -4,6 +4,20 @@ import { extrasProgression, trainingProgression } from "@/data/training";
 export type ManualStatus = "draft" | "published";
 export type ManualPlacement = "tier" | "unlisted";
 
+/**
+ * Unpublished edits to a published article. Players keep seeing the live
+ * fields of CmsManual until the draft is published.
+ */
+export interface CmsManualDraft {
+  title: string;
+  markdown: string;
+  placement: ManualPlacement;
+  tierId: string | null;
+  sortOrder: number;
+  savedAt: string;
+  savedBy: string | null;
+}
+
 export interface CmsManual {
   slug: string;
   title: string;
@@ -17,6 +31,10 @@ export interface CmsManual {
   createdAt: string;
   updatedAt: string;
   updatedBy: string | null;
+  /** Bumped on every write; the editor sends it back to detect conflicts. */
+  version: number;
+  /** Pending changes to a published article, or null. */
+  draft: CmsManualDraft | null;
 }
 
 export interface CmsManualRevisionSummary {
@@ -52,15 +70,32 @@ export interface CreateManualInput {
   updatedBy: string;
 }
 
-export interface UpdateManualInput {
+export interface ManualContent {
   title: string;
   markdown: string;
-  status: ManualStatus;
   placement: ManualPlacement;
   tierId: string | null;
   sortOrder: number;
+}
+
+/**
+ * "live" writes the content to the article itself (with the given status) and
+ * drops any pending draft. "draft" stores the content as pending changes and
+ * leaves the live article and its status alone.
+ */
+export interface SaveManualInput {
+  target: "live" | "draft";
+  content: ManualContent;
+  status: ManualStatus;
+  /** The version the editor loaded; null skips the conflict check. */
+  expectedVersion: number | null;
   updatedBy: string;
 }
+
+export type SaveManualResult =
+  | { ok: true; manual: CmsManual }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "conflict"; current: CmsManual };
 
 export interface UpsertTierInput {
   id?: string;
@@ -74,16 +109,16 @@ export interface CmsStore {
   listManuals(): Promise<CmsManual[]>;
   getManual(slug: string): Promise<CmsManual | null>;
   createManual(input: CreateManualInput): Promise<CmsManual>;
-  updateManual(slug: string, input: UpdateManualInput): Promise<CmsManual | null>;
+  saveManual(slug: string, input: SaveManualInput): Promise<SaveManualResult>;
+  discardDraft(
+    slug: string,
+    expectedVersion: number | null,
+    updatedBy: string,
+  ): Promise<SaveManualResult>;
   deleteManual(slug: string): Promise<boolean>;
 
   listRevisions(slug: string): Promise<CmsManualRevisionSummary[]>;
   getRevision(slug: string, revisionId: number): Promise<CmsManualRevision | null>;
-  restoreRevision(
-    slug: string,
-    revisionId: number,
-    restoredBy: string,
-  ): Promise<CmsManual | null>;
 
   listCustomTiers(): Promise<CmsCustomTier[]>;
   getCustomTier(id: string): Promise<CmsCustomTier | null>;
@@ -128,6 +163,8 @@ export function buildInitialSeed(): {
       createdAt: now,
       updatedAt: now,
       updatedBy: "system-seed",
+      version: 1,
+      draft: null,
     };
     manuals.push(manual);
     revisions.push({

@@ -15,6 +15,7 @@ import MarkdownManual from "@/components/MarkdownManual";
 import type {
   CmsCustomTier,
   CmsManual,
+  CmsManualDraft,
   CmsManualRevision,
   CmsManualRevisionSummary,
   ManualPlacement,
@@ -36,6 +37,20 @@ interface ManualEditorProps {
 
 type LayoutMode = "split" | "editor" | "preview";
 type PlacementChoice = "existing_tier" | "new_extra_tier" | "unlisted";
+type SaveAction = "save" | "publish" | "unpublish" | "discard";
+
+const DEFAULT_MARKDOWN = "## Введение\n\nНачните писать материал здесь.\n";
+
+/** The fields whose change means there is something to save. */
+function snapshotOf(content: {
+  title: string;
+  markdown: string;
+  placementChoice: PlacementChoice;
+  tierId: string;
+  sortOrder: number;
+}): string {
+  return JSON.stringify(content);
+}
 
 function formatMskDate(iso: string): string {
   try {
@@ -67,29 +82,49 @@ export default function ManualEditor({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const mdInputRef = useRef<HTMLInputElement>(null);
 
-  const [title, setTitle] = useState(initialManual?.title ?? "");
+  // A published article with pending changes opens on those changes.
+  const initialContent = initialManual?.draft ?? initialManual;
+  const fallbackTierId = defaultTierId ?? coreTiers[0]?.id ?? "basic";
+
+  const [title, setTitle] = useState(initialContent?.title ?? "");
   const [slug, setSlug] = useState(initialManual?.slug ?? "");
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(mode === "edit");
   const [markdown, setMarkdown] = useState(
-    initialManual?.markdown ??
-      `## Введение\n\nНачните писать материал здесь.\n`,
-  );
-  const [status, setStatus] = useState<ManualStatus>(
-    initialManual?.status ?? "draft",
+    initialContent?.markdown ?? DEFAULT_MARKDOWN,
   );
   const [placementChoice, setPlacementChoice] = useState<PlacementChoice>(() => {
-    if (initialManual) {
-      return initialManual.placement === "unlisted" ? "unlisted" : "existing_tier";
+    if (initialContent) {
+      return initialContent.placement === "unlisted" ? "unlisted" : "existing_tier";
     }
     return defaultPlacement === "unlisted" ? "unlisted" : "existing_tier";
   });
   const [tierId, setTierId] = useState<string>(
-    initialManual?.tierId ?? defaultTierId ?? coreTiers[0]?.id ?? "basic",
+    initialContent?.tierId ?? fallbackTierId,
   );
   const [sortOrder, setSortOrder] = useState<number>(
-    initialManual?.sortOrder ?? 100,
+    initialContent?.sortOrder ?? 100,
   );
   const customTiers = initialCustomTiers;
+
+  // What the server holds: whether players see the article, whether it has
+  // unpublished changes, and the version our next save must be based on.
+  const [liveStatus, setLiveStatus] = useState<ManualStatus>(
+    initialManual?.status ?? "draft",
+  );
+  const [pendingDraft, setPendingDraft] = useState<CmsManualDraft | null>(
+    initialManual?.draft ?? null,
+  );
+  const [version, setVersion] = useState(initialManual?.version ?? 0);
+  const [lastSaved, setLastSaved] = useState<{ at: string; by: string | null } | null>(
+    initialManual
+      ? { at: initialManual.updatedAt, by: initialManual.updatedBy }
+      : null,
+  );
+  const [conflict, setConflict] = useState<{
+    updatedAt: string;
+    updatedBy: string | null;
+    action: SaveAction;
+  } | null>(null);
 
   // Inline new "Допы" card fields (create mode)
   const [newTierTitle, setNewTierTitle] = useState("");
@@ -102,27 +137,24 @@ export default function ManualEditor({
   const [formationMenuOpen, setFormationMenuOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<SaveAction | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
   );
 
   // Saved baseline for dirty check
   const [savedSnapshot, setSavedSnapshot] = useState(() =>
-    JSON.stringify({
-      title: initialManual?.title ?? "",
-      slug: initialManual?.slug ?? "",
-      markdown:
-        initialManual?.markdown ??
-        `## Введение\n\nНачните писать материал здесь.\n`,
-      status: initialManual?.status ?? "draft",
+    snapshotOf({
+      title: initialContent?.title ?? "",
+      markdown: initialContent?.markdown ?? DEFAULT_MARKDOWN,
       placementChoice:
-        initialManual?.placement === "unlisted" || defaultPlacement === "unlisted"
+        (initialContent?.placement ?? defaultPlacement) === "unlisted"
           ? "unlisted"
           : "existing_tier",
-      tierId:
-        initialManual?.tierId ?? defaultTierId ?? coreTiers[0]?.id ?? "basic",
-      sortOrder: initialManual?.sortOrder ?? 100,
+      tierId: initialContent?.tierId ?? fallbackTierId,
+      sortOrder: initialContent?.sortOrder ?? 100,
     }),
   );
 
@@ -131,28 +163,41 @@ export default function ManualEditor({
       return true;
     }
     return (
-      JSON.stringify({
-        title,
-        slug,
-        markdown,
-        status,
-        placementChoice,
-        tierId,
-        sortOrder,
-      }) !== savedSnapshot
+      snapshotOf({ title, markdown, placementChoice, tierId, sortOrder }) !==
+      savedSnapshot
     );
   }, [
     mode,
     placementChoice,
     newTierTitle,
     title,
-    slug,
     markdown,
-    status,
     tierId,
     sortOrder,
     savedSnapshot,
   ]);
+
+  const isPublished = mode === "edit" && liveStatus === "published";
+  const canPublish = mode === "create" || !isPublished || isDirty || Boolean(pendingDraft);
+
+  // Close the "more" menu on an outside click or Escape.
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   // Revision drawer state
   const [revisions, setRevisions] =
@@ -161,7 +206,6 @@ export default function ManualEditor({
   const [selectedRevision, setSelectedRevision] =
     useState<CmsManualRevision | null>(null);
   const [loadingRevision, setLoadingRevision] = useState(false);
-  const [restoringRevision, setRestoringRevision] = useState(false);
 
   // Live preview
   const deferredMarkdown = useDeferredValue(markdown);
@@ -185,9 +229,10 @@ export default function ManualEditor({
   }, [toast]);
 
   // Warn on tab close when dirty
+  const allowLeaveRef = useRef(false);
   useEffect(() => {
     function handleBeforeUnload(e: BeforeUnloadEvent) {
-      if (isDirty) {
+      if (isDirty && !allowLeaveRef.current) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -294,136 +339,229 @@ export default function ManualEditor({
     }
   }
 
-  const handleSave = useCallback(async () => {
-    if (saving) return;
-    if (!title.trim()) {
-      showToast("err", "Укажите заголовок статьи");
-      return;
-    }
-    if (mode === "create" && !slug.trim()) {
-      showToast("err", "Укажите URL-идентификатор (slug)");
-      return;
-    }
-    if (
-      mode === "create" &&
-      placementChoice === "new_extra_tier" &&
-      !newTierTitle.trim()
-    ) {
-      showToast("err", "Укажите название новой карточки «Допы»");
-      return;
-    }
+  // Take in what the server now holds after a successful write. The editor
+  // text is left alone: it is what was just saved.
+  function applyServerManual(manual: CmsManual) {
+    const content = manual.draft ?? manual;
+    setLiveStatus(manual.status);
+    setPendingDraft(manual.draft);
+    setVersion(manual.version);
+    setLastSaved({ at: manual.updatedAt, by: manual.updatedBy });
+    setSavedSnapshot(
+      snapshotOf({
+        title: content.title,
+        markdown: content.markdown,
+        placementChoice: content.placement === "unlisted" ? "unlisted" : "existing_tier",
+        tierId: content.tierId ?? tierId,
+        sortOrder: content.sortOrder,
+      }),
+    );
+  }
 
-    setSaving(true);
-    try {
-      const placement: ManualPlacement =
-        placementChoice === "unlisted" ? "unlisted" : "tier";
-
-      if (mode === "create") {
-        const res = await fetch("/api/admin/manuals", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            slug: slug.trim().toLowerCase(),
-            title: title.trim(),
-            markdown,
-            status,
-            placement,
-            tierId: placement === "tier" ? tierId : null,
-            sortOrder,
-            ...(placementChoice === "new_extra_tier"
-              ? {
-                  newTier: {
-                    title: newTierTitle.trim(),
-                    description: newTierDescription.trim(),
-                    requiredRoles: newTierRoles,
-                  },
-                }
-              : {}),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showToast("err", data.error ?? "Не удалось создать статью");
+  const handleSave = useCallback(
+    async (action: SaveAction, options?: { force?: boolean }) => {
+      if (saving) return;
+      if (action !== "discard") {
+        if (!title.trim()) {
+          showToast("err", "Укажите заголовок статьи");
+          setMetaOpen(true);
           return;
         }
-        router.push(`/admin/manuals/${data.manual.slug}`);
+        if (mode === "create" && !slug.trim()) {
+          showToast("err", "Укажите адрес страницы");
+          setMetaOpen(true);
+          return;
+        }
+        if (
+          mode === "create" &&
+          placementChoice === "new_extra_tier" &&
+          !newTierTitle.trim()
+        ) {
+          showToast("err", "Укажите название новой карточки «Допы»");
+          setMetaOpen(true);
+          return;
+        }
+      }
+
+      setSaving(action);
+      try {
+        const placement: ManualPlacement =
+          placementChoice === "unlisted" ? "unlisted" : "tier";
+
+        if (mode === "create") {
+          const res = await fetch("/api/admin/manuals", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              slug: slug.trim().toLowerCase(),
+              title: title.trim(),
+              markdown,
+              status: action === "publish" ? "published" : "draft",
+              placement,
+              tierId: placement === "tier" ? tierId : null,
+              sortOrder,
+              ...(placementChoice === "new_extra_tier"
+                ? {
+                    newTier: {
+                      title: newTierTitle.trim(),
+                      description: newTierDescription.trim(),
+                      requiredRoles: newTierRoles,
+                    },
+                  }
+                : {}),
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            showToast("err", data.error ?? "Не удалось создать статью");
+            return;
+          }
+          router.push(`/admin/manuals/${data.manual.slug}`);
+          router.refresh();
+          return;
+        }
+
+        const res = await fetch(
+          `/api/admin/manuals/${encodeURIComponent(initialManual!.slug)}`,
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action,
+              baseVersion: version,
+              force: options?.force ?? false,
+              title: title.trim(),
+              markdown,
+              placement,
+              tierId: placement === "tier" ? tierId : null,
+              sortOrder,
+            }),
+          },
+        );
+        const data = await res.json();
+        if (res.status === 409 && data.conflict) {
+          setConflict({ ...data.conflict, action });
+          return;
+        }
+        if (!res.ok) {
+          showToast("err", data.error ?? "Не удалось сохранить статью");
+          return;
+        }
+
+        const manual = data.manual as CmsManual;
+        if (action === "discard") {
+          // Back to the live article.
+          setTitle(manual.title);
+          setMarkdown(manual.markdown);
+          setPlacementChoice(manual.placement === "unlisted" ? "unlisted" : "existing_tier");
+          if (manual.tierId) setTierId(manual.tierId);
+          setSortOrder(manual.sortOrder);
+        }
+        applyServerManual(manual);
+        setRevisions(data.revisions ?? []);
+        setConflict(null);
+
+        if (action === "publish") {
+          showToast("ok", "Опубликовано — игроки видят эту версию");
+        } else if (action === "unpublish") {
+          showToast("ok", "Снято с публикации — игроки больше не видят статью");
+        } else if (action === "discard") {
+          showToast("ok", "Изменения отменены — открыта опубликованная версия");
+        } else if (manual.status === "published") {
+          showToast("ok", "Черновик сохранён. Игроки видят прежнюю версию");
+        } else {
+          showToast("ok", "Черновик сохранён");
+        }
         router.refresh();
-        return;
+      } catch {
+        showToast("err", "Ошибка сети при сохранении");
+      } finally {
+        setSaving(null);
       }
+    },
+    [
+      saving,
+      title,
+      mode,
+      slug,
+      placementChoice,
+      newTierTitle,
+      newTierDescription,
+      newTierRoles,
+      markdown,
+      tierId,
+      sortOrder,
+      version,
+      initialManual,
+      router,
+    ],
+  );
 
-      const res = await fetch(
-        `/api/admin/manuals/${encodeURIComponent(initialManual!.slug)}`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: title.trim(),
-            markdown,
-            status,
-            placement,
-            tierId: placement === "tier" ? tierId : null,
-            sortOrder,
-          }),
-        },
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        showToast("err", data.error ?? "Не удалось сохранить статью");
-        return;
-      }
-
-      setRevisions(data.revisions ?? []);
-      setSavedSnapshot(
-        JSON.stringify({
-          title: data.manual.title,
-          slug: data.manual.slug,
-          markdown: data.manual.markdown,
-          status: data.manual.status,
-          placementChoice:
-            data.manual.placement === "unlisted" ? "unlisted" : "existing_tier",
-          tierId: data.manual.tierId ?? tierId,
-          sortOrder: data.manual.sortOrder,
-        }),
-      );
-      showToast("ok", "Сохранено");
-      router.refresh();
-    } catch {
-      showToast("err", "Ошибка сети при сохранении");
-    } finally {
-      setSaving(false);
-    }
-  }, [
-    saving,
-    title,
-    mode,
-    slug,
-    placementChoice,
-    newTierTitle,
-    newTierDescription,
-    newTierRoles,
-    markdown,
-    status,
-    tierId,
-    sortOrder,
-    initialManual,
-    router,
-  ]);
-
-  // Ctrl+S / Cmd+S shortcut
+  // Ctrl+S / Cmd+S saves a draft.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void handleSave();
+        if (mode === "create" || isDirty) {
+          void handleSave("save");
+        }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSave]);
+  }, [handleSave, mode, isDirty]);
+
+  function handlePublish() {
+    void handleSave("publish");
+  }
+
+  function handleUnpublish() {
+    setMenuOpen(false);
+    if (
+      !confirm(
+        "Снять статью с публикации? Игроки перестанут её видеть, пока вы не опубликуете её снова. Текущий текст из редактора будет сохранён.",
+      )
+    ) {
+      return;
+    }
+    void handleSave("unpublish");
+  }
+
+  function handleDiscardDraft() {
+    setMenuOpen(false);
+    if (
+      !confirm(
+        "Отменить все неопубликованные изменения? Редактор вернётся к версии, которую сейчас видят игроки. Отменённый текст останется в истории версий.",
+      )
+    ) {
+      return;
+    }
+    void handleSave("discard");
+  }
+
+  function handleLoadTheirVersion() {
+    if (
+      !confirm(
+        "Загрузить сохранённую версию? Ваши несохранённые правки пропадут. Если они нужны, сначала скачайте их как .md.",
+      )
+    ) {
+      return;
+    }
+    // Skip the "unsaved changes" prompt: the user just agreed to drop them.
+    allowLeaveRef.current = true;
+    window.location.reload();
+  }
 
   async function handleDelete() {
+    setMenuOpen(false);
     if (!initialManual || initialManual.isCore) return;
-    if (!confirm(`Удалить статью «${initialManual.title}»?`)) return;
+    if (
+      !confirm(
+        `Удалить статью «${initialManual.title}»? Её нельзя будет восстановить, вместе с ней удалится история версий.`,
+      )
+    ) {
+      return;
+    }
     const res = await fetch(
       `/api/admin/manuals/${encodeURIComponent(initialManual.slug)}`,
       { method: "DELETE" },
@@ -438,6 +576,7 @@ export default function ManualEditor({
   }
 
   function handleDownloadMd() {
+    setMenuOpen(false);
     const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -449,6 +588,15 @@ export default function ManualEditor({
 
   async function handleImportMd(file: File) {
     const text = await file.text();
+    if (
+      markdown.trim() &&
+      markdown !== DEFAULT_MARKDOWN &&
+      !confirm(
+        `Заменить весь текст статьи содержимым файла ${file.name}? Изменение не сохранится, пока вы не нажмёте «Сохранить черновик».`,
+      )
+    ) {
+      return;
+    }
     setMarkdown(text);
     if (!title.trim()) {
       setTitle(file.name.replace(/\.md$/i, ""));
@@ -472,43 +620,20 @@ export default function ManualEditor({
     }
   }
 
-  async function restoreRevision(revId: number) {
-    if (!initialManual) return;
-    if (!confirm("Восстановить выбранную версию? Текущий текст останется в истории версий.")) {
+  // Put an old version into the editor. Nothing is saved until the user
+  // saves or publishes, so this never changes what players see by itself.
+  function loadRevisionIntoEditor(rev: CmsManualRevision) {
+    if (
+      isDirty &&
+      !confirm("Заменить текст в редакторе этой версией? Несохранённые правки пропадут.")
+    ) {
       return;
     }
-    setRestoringRevision(true);
-    try {
-      const res = await fetch(
-        `/api/admin/manuals/${encodeURIComponent(initialManual.slug)}/revisions/${revId}/restore`,
-        { method: "POST" },
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        showToast("err", data.error ?? "Не удалось восстановить версию");
-        return;
-      }
-      setTitle(data.manual.title);
-      setMarkdown(data.manual.markdown);
-      setRevisions(data.revisions ?? []);
-      setSavedSnapshot(
-        JSON.stringify({
-          title: data.manual.title,
-          slug: data.manual.slug,
-          markdown: data.manual.markdown,
-          status: data.manual.status,
-          placementChoice:
-            data.manual.placement === "unlisted" ? "unlisted" : "existing_tier",
-          tierId: data.manual.tierId ?? tierId,
-          sortOrder: data.manual.sortOrder,
-        }),
-      );
-      setSelectedRevision(null);
-      setHistoryOpen(false);
-      showToast("ok", "Версия восстановлена");
-    } finally {
-      setRestoringRevision(false);
-    }
+    setTitle(rev.title);
+    setMarkdown(rev.markdown);
+    setSelectedRevision(null);
+    setHistoryOpen(false);
+    showToast("ok", "Версия загружена в редактор — сохраните или опубликуйте её");
   }
 
   function insertFormation(gif: string) {
@@ -535,158 +660,267 @@ export default function ManualEditor({
   return (
     <div className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6">
       {/* Top action bar */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-military bg-bg-card px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <Link
-            href="/admin"
-            className="rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-semibold text-text-secondary transition-colors hover:text-text-primary"
-          >
-            ← К списку
-          </Link>
-          <h1
-            className="text-lg font-bold text-text-primary"
-            style={{ fontFamily: "var(--font-roboto-slab), serif" }}
-          >
-            {mode === "create" ? "Новая статья" : title || initialManual?.title}
-          </h1>
-          {isDirty && (
-            <span className="rounded-full bg-accent-amber/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent-amber">
-              Не сохранено
-            </span>
-          )}
-          {toast && (
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                toast.kind === "ok"
-                  ? "bg-success/15 text-[#76e176]"
-                  : "bg-failure/15 text-[#f08b80]"
-              }`}
+      <div className="mb-4 rounded-2xl border border-border-military bg-bg-card px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <Link
+              href="/admin"
+              className="rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-semibold text-text-secondary transition-colors hover:text-text-primary"
             >
-              {toast.text}
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Status toggle */}
-          <div className="flex overflow-hidden rounded-lg border border-border-military bg-bg-primary text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => setStatus("draft")}
-              className={`cursor-pointer px-3 py-1.5 transition-colors ${
-                status === "draft"
-                  ? "bg-accent-amber/20 text-accent-amber"
-                  : "text-text-secondary hover:text-text-primary"
-              }`}
+              ← К списку
+            </Link>
+            <h1
+              className="text-lg font-bold text-text-primary"
+              style={{ fontFamily: "var(--font-roboto-slab), serif" }}
             >
-              Черновик
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatus("published")}
-              className={`cursor-pointer px-3 py-1.5 transition-colors ${
-                status === "published"
-                  ? "bg-success/20 text-[#76e176]"
-                  : "text-text-secondary hover:text-text-primary"
-              }`}
-            >
-              Опубликовано
-            </button>
+              {mode === "create" ? "Новая статья" : title || initialManual?.title}
+            </h1>
+            {mode === "edit" && liveStatus === "draft" && (
+              <span className="rounded-full bg-accent-amber/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent-amber">
+                Черновик
+              </span>
+            )}
+            {isPublished && (
+              <span className="rounded-full bg-success/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#76e176]">
+                Опубликовано
+              </span>
+            )}
+            {isPublished && pendingDraft && (
+              <span className="rounded-full border border-accent-amber/50 px-2.5 py-0.5 text-[11px] font-semibold text-accent-amber">
+                Есть неопубликованные изменения
+              </span>
+            )}
+            {isDirty && (
+              <span className="rounded-full border border-border-military px-2.5 py-0.5 text-[11px] font-semibold text-text-secondary">
+                ● Не сохранено
+              </span>
+            )}
           </div>
 
-          {/* Layout mode */}
-          <div className="flex overflow-hidden rounded-lg border border-border-military bg-bg-primary text-xs font-medium">
-            {(
-              [
-                ["split", "Сплит"],
-                ["editor", "Редактор"],
-                ["preview", "Превью"],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setLayout(val)}
-                className={`cursor-pointer px-2.5 py-1.5 transition-colors ${
-                  layout === val
-                    ? "bg-bg-card-hover text-text-primary"
-                    : "text-text-secondary hover:text-text-primary"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Layout mode */}
+            <div className="flex overflow-hidden rounded-lg border border-border-military bg-bg-primary text-xs font-medium">
+              {(
+                [
+                  ["split", "Сплит"],
+                  ["editor", "Редактор"],
+                  ["preview", "Превью"],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setLayout(val)}
+                  className={`cursor-pointer px-2.5 py-1.5 transition-colors ${
+                    layout === val
+                      ? "bg-bg-card-hover text-text-primary"
+                      : "text-text-secondary hover:text-text-primary"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setMetaOpen((o) => !o)}
-            className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
-          >
-            {metaOpen ? "Скрыть настройки" : "Настройки"}
-          </button>
-
-          {mode === "edit" && (
             <button
               type="button"
-              onClick={() => setHistoryOpen(true)}
+              onClick={() => setMetaOpen((o) => !o)}
               className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
             >
-              История ({revisions.length})
+              {metaOpen ? "Скрыть настройки" : "Настройки"}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={handleDownloadMd}
-            className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
-          >
-            Скачать .md
-          </button>
+            {/* Everything that is not saving or publishing */}
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
+              >
+                Ещё ▾
+              </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-40 mt-1 w-72 rounded-xl border border-border-military bg-bg-card p-1.5 shadow-xl"
+                >
+                  {mode === "edit" && initialManual && (
+                    <MenuLink
+                      href={`/manual/${initialManual.slug}`}
+                      label="Открыть на портале"
+                      hint={
+                        pendingDraft
+                          ? "Покажет опубликованную версию, без черновика"
+                          : undefined
+                      }
+                    />
+                  )}
+                  {mode === "edit" && (
+                    <MenuItem
+                      label={`История версий (${revisions.length})`}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setHistoryOpen(true);
+                      }}
+                    />
+                  )}
+                  <MenuItem label="Скачать .md" onClick={handleDownloadMd} />
+                  <MenuItem
+                    label="Загрузить .md"
+                    hint="Заменит текст в редакторе"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      mdInputRef.current?.click();
+                    }}
+                  />
 
-          <button
-            type="button"
-            onClick={() => mdInputRef.current?.click()}
-            className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
-          >
-            Загрузить .md
-          </button>
-          <input
-            ref={mdInputRef}
-            type="file"
-            accept=".md,.txt,text/markdown,text/plain"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleImportMd(f);
-              e.target.value = "";
-            }}
-          />
+                  {mode === "edit" && (pendingDraft || isPublished || !initialManual?.isCore) && (
+                    <div className="my-1 h-px bg-border-subtle" />
+                  )}
+                  {isPublished && pendingDraft && (
+                    <MenuItem
+                      label="Отменить неопубликованные изменения"
+                      hint="Вернуться к версии, которую видят игроки"
+                      onClick={handleDiscardDraft}
+                    />
+                  )}
+                  {isPublished && (
+                    <MenuItem
+                      label="Снять с публикации"
+                      hint="Игроки перестанут видеть статью"
+                      onClick={handleUnpublish}
+                    />
+                  )}
+                  {mode === "edit" && initialManual && !initialManual.isCore && (
+                    <MenuItem label="Удалить статью" danger onClick={() => void handleDelete()} />
+                  )}
+                </div>
+              )}
+            </div>
+            <input
+              ref={mdInputRef}
+              type="file"
+              accept=".md,.txt,text/markdown,text/plain"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportMd(f);
+                e.target.value = "";
+              }}
+            />
 
-          {mode === "edit" && initialManual && (
-            <Link
-              href={`/manual/${initialManual.slug}`}
-              target="_blank"
-              className="rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
+            <button
+              type="button"
+              onClick={() => void handleSave("save")}
+              disabled={saving !== null || (mode === "edit" && !isDirty)}
+              title="Ctrl+S"
+              className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3.5 py-1.5 text-xs font-semibold text-text-primary transition-colors hover:bg-bg-card-hover disabled:cursor-default disabled:opacity-40"
             >
-              Открыть статью
-            </Link>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={saving}
-            className="cursor-pointer rounded-lg bg-accent-red px-4 py-1.5 text-xs font-bold text-white transition-colors hover:bg-accent-red-dark disabled:opacity-50"
-          >
-            {saving
-              ? "Сохранение..."
-              : mode === "create"
-                ? "Создать статью"
-                : "Сохранить"}
-          </button>
+              {saving === "save" ? "Сохранение..." : "Сохранить черновик"}
+            </button>
+            <button
+              type="button"
+              onClick={handlePublish}
+              disabled={saving !== null || !canPublish}
+              title={canPublish ? undefined : "Нет изменений для публикации"}
+              className="cursor-pointer rounded-lg bg-accent-red px-4 py-1.5 text-xs font-bold text-white transition-colors hover:bg-accent-red-dark disabled:cursor-default disabled:opacity-40"
+            >
+              {saving === "publish"
+                ? "Публикация..."
+                : isPublished
+                  ? "Опубликовать изменения"
+                  : "Опубликовать"}
+            </button>
+          </div>
         </div>
+
+        {/* What the buttons will do, in words */}
+        <p className="mt-2 text-xs text-text-muted">
+          {mode === "create" &&
+            "Новая статья не видна игрокам, пока вы её не опубликуете. «Сохранить черновик» сохраняет её только для редакторов."}
+          {mode === "edit" &&
+            liveStatus === "draft" &&
+            "Черновик: статья не видна игрокам. «Опубликовать» откроет её на портале."}
+          {isPublished &&
+            !pendingDraft &&
+            "Игроки видят эту версию. Правки сохраняются черновиком и появятся на портале только после «Опубликовать изменения»."}
+          {isPublished && pendingDraft && (
+            <>
+              Игроки видят прежнюю версию. Ваши сохранённые правки появятся на портале после
+              «Опубликовать изменения».{" "}
+              <button
+                type="button"
+                onClick={handleDiscardDraft}
+                className="cursor-pointer text-text-secondary underline hover:text-text-primary"
+              >
+                Отменить изменения
+              </button>
+            </>
+          )}
+          {lastSaved && (
+            <span className="ml-1">
+              · Последнее сохранение: {formatMskDate(lastSaved.at)}
+              {lastSaved.by ? `, ${lastSaved.by}` : ""}
+            </span>
+          )}
+        </p>
       </div>
+
+      {conflict && (
+        <div
+          role="alert"
+          className="mb-4 rounded-2xl border border-failure/50 bg-failure/10 p-4"
+        >
+          <p className="text-sm font-semibold text-[#f08b80]">
+            Статью изменили, пока вы её редактировали
+          </p>
+          <p className="mt-1 text-sm text-text-secondary">
+            Последнее сохранение: {formatMskDate(conflict.updatedAt)}
+            {conflict.updatedBy ? `, ${conflict.updatedBy}` : ""}. Ваши правки ещё
+            не сохранены. Если сохранить их поверх, чужие изменения пропадут (они
+            останутся в истории версий).
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadMd}
+              className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-bg-card-hover"
+            >
+              Скачать мою версию .md
+            </button>
+            <button
+              type="button"
+              onClick={handleLoadTheirVersion}
+              className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-bg-card-hover"
+            >
+              Открыть сохранённую версию
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave(conflict.action, { force: true })}
+              disabled={saving !== null}
+              className="cursor-pointer rounded-lg border border-failure/50 px-3 py-1.5 text-xs font-semibold text-[#f08b80] hover:bg-failure/15 disabled:opacity-50"
+            >
+              Сохранить мою поверх
+            </button>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-xl ${
+            toast.kind === "ok"
+              ? "border border-success/40 bg-bg-card text-[#76e176]"
+              : "border border-failure/50 bg-bg-card text-[#f08b80]"
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
 
       {/* Collapsible metadata panel */}
       {metaOpen && (
@@ -850,26 +1084,10 @@ export default function ManualEditor({
           )}
 
           {mode === "edit" && initialManual && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-3 text-xs text-text-muted">
-              <div className="flex flex-wrap items-center gap-3">
-                <span>
-                  Статус теста:{" "}
-                  {initialManual.testId
-                    ? `привязан (${initialManual.testId})`
-                    : "нет теста (справочный материал)"}
-                </span>
-                <span>·</span>
-                <span>Последнее сохранение: {formatMskDate(initialManual.updatedAt)}</span>
-              </div>
-              {!initialManual.isCore && (
-                <button
-                  type="button"
-                  onClick={() => void handleDelete()}
-                  className="cursor-pointer rounded border border-failure/40 px-3 py-1 text-xs font-medium text-[#e06c60] hover:bg-failure/15"
-                >
-                  Удалить статью
-                </button>
-              )}
+            <div className="mt-4 border-t border-border-subtle pt-3 text-xs text-text-muted">
+              {initialManual.testId
+                ? `К статье привязан тест (${initialManual.testId}), поэтому её нельзя удалить.`
+                : "Справочный материал, без теста."}
             </div>
           )}
         </div>
@@ -1099,11 +1317,11 @@ export default function ManualEditor({
                       </div>
                       <button
                         type="button"
-                        disabled={restoringRevision}
-                        onClick={() => void restoreRevision(selectedRevision.id)}
-                        className="cursor-pointer rounded-lg bg-accent-red px-3 py-1.5 text-xs font-bold text-white hover:bg-accent-red-dark disabled:opacity-50"
+                        onClick={() => loadRevisionIntoEditor(selectedRevision)}
+                        title="Текст появится в редакторе. Игроки увидят его только после публикации."
+                        className="cursor-pointer rounded-lg bg-accent-red px-3 py-1.5 text-xs font-bold text-white hover:bg-accent-red-dark"
                       >
-                        {restoringRevision ? "Откат..." : "Восстановить"}
+                        Загрузить в редактор
                       </button>
                     </div>
                     <pre className="flex-1 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border-military bg-bg-primary p-3 font-mono text-xs text-text-secondary">
@@ -1112,7 +1330,7 @@ export default function ManualEditor({
                   </>
                 ) : (
                   <p className="text-sm text-text-muted">
-                    Выберите версию слева для просмотра и отката.
+                    Выберите версию слева, чтобы посмотреть её и при необходимости загрузить в редактор.
                   </p>
                 )}
               </div>
@@ -1145,5 +1363,45 @@ function ToolbarBtn({
     >
       {label}
     </button>
+  );
+}
+
+function MenuItem({
+  label,
+  hint,
+  danger = false,
+  onClick,
+}: {
+  label: string;
+  hint?: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      className={`block w-full cursor-pointer rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-bg-card-hover ${
+        danger ? "text-[#e06c60]" : "text-text-primary"
+      }`}
+    >
+      <span className="font-medium">{label}</span>
+      {hint && <span className="mt-0.5 block text-[11px] text-text-muted">{hint}</span>}
+    </button>
+  );
+}
+
+function MenuLink({ href, label, hint }: { href: string; label: string; hint?: string }) {
+  return (
+    <Link
+      href={href}
+      target="_blank"
+      role="menuitem"
+      className="block w-full rounded-lg px-3 py-2 text-left text-xs text-text-primary transition-colors hover:bg-bg-card-hover"
+    >
+      <span className="font-medium">{label} ↗</span>
+      {hint && <span className="mt-0.5 block text-[11px] text-text-muted">{hint}</span>}
+    </Link>
   );
 }

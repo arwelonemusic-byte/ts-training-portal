@@ -7,7 +7,8 @@ import {
   type CmsManualRevision,
   type CmsStore,
   type CreateManualInput,
-  type UpdateManualInput,
+  type SaveManualInput,
+  type SaveManualResult,
   type UpsertTierInput,
 } from "./types";
 
@@ -35,7 +36,12 @@ async function readDb(): Promise<FileDbShape> {
     const parsed = JSON.parse(raw) as FileDbShape;
     return {
       nextRevisionId: parsed.nextRevisionId ?? 1,
-      manuals: parsed.manuals ?? [],
+      // Files written before drafts and versions existed lack these fields.
+      manuals: (parsed.manuals ?? []).map((m) => ({
+        ...m,
+        version: m.version ?? 1,
+        draft: m.draft ?? null,
+      })),
       revisions: parsed.revisions ?? [],
       customTiers: parsed.customTiers ?? [],
     };
@@ -90,6 +96,8 @@ export const fileCmsStore: CmsStore = {
         createdAt: now,
         updatedAt: now,
         updatedBy: input.updatedBy,
+        version: 1,
+        draft: null,
       };
       db.manuals.push(manual);
       db.revisions.push({
@@ -105,35 +113,71 @@ export const fileCmsStore: CmsStore = {
     });
   },
 
-  async updateManual(slug: string, input: UpdateManualInput) {
-    return withLock(async () => {
+  async saveManual(slug: string, input: SaveManualInput) {
+    return withLock(async (): Promise<SaveManualResult> => {
       const db = await readDb();
       const idx = db.manuals.findIndex((m) => m.slug === slug);
-      if (idx === -1) return null;
+      if (idx === -1) return { ok: false, reason: "not_found" };
+
+      const existing = db.manuals[idx];
+      if (input.expectedVersion !== null && existing.version !== input.expectedVersion) {
+        return { ok: false, reason: "conflict", current: existing };
+      }
 
       const now = new Date().toISOString();
-      const updated: CmsManual = {
-        ...db.manuals[idx],
-        title: input.title,
-        markdown: input.markdown,
-        status: input.status,
-        placement: input.placement,
-        tierId: input.tierId,
-        sortOrder: input.sortOrder,
-        updatedAt: now,
-        updatedBy: input.updatedBy,
-      };
+      const updated: CmsManual =
+        input.target === "live"
+          ? {
+              ...existing,
+              ...input.content,
+              status: input.status,
+              draft: null,
+              version: existing.version + 1,
+              updatedAt: now,
+              updatedBy: input.updatedBy,
+            }
+          : {
+              ...existing,
+              draft: { ...input.content, savedAt: now, savedBy: input.updatedBy },
+              version: existing.version + 1,
+              updatedAt: now,
+              updatedBy: input.updatedBy,
+            };
       db.manuals[idx] = updated;
       db.revisions.push({
         id: db.nextRevisionId++,
         manualSlug: slug,
-        title: updated.title,
-        markdown: updated.markdown,
+        title: input.content.title,
+        markdown: input.content.markdown,
         savedAt: now,
         savedBy: input.updatedBy,
       });
       await writeDb(db);
-      return updated;
+      return { ok: true, manual: updated };
+    });
+  },
+
+  async discardDraft(slug: string, expectedVersion: number | null, updatedBy: string) {
+    return withLock(async (): Promise<SaveManualResult> => {
+      const db = await readDb();
+      const idx = db.manuals.findIndex((m) => m.slug === slug);
+      if (idx === -1) return { ok: false, reason: "not_found" };
+
+      const existing = db.manuals[idx];
+      if (expectedVersion !== null && existing.version !== expectedVersion) {
+        return { ok: false, reason: "conflict", current: existing };
+      }
+
+      const updated: CmsManual = {
+        ...existing,
+        draft: null,
+        version: existing.version + 1,
+        updatedAt: new Date().toISOString(),
+        updatedBy,
+      };
+      db.manuals[idx] = updated;
+      await writeDb(db);
+      return { ok: true, manual: updated };
     });
   },
 
@@ -169,37 +213,6 @@ export const fileCmsStore: CmsStore = {
     return (
       db.revisions.find((r) => r.manualSlug === slug && r.id === revisionId) ?? null
     );
-  },
-
-  async restoreRevision(slug: string, revisionId: number, restoredBy: string) {
-    return withLock(async () => {
-      const db = await readDb();
-      const idx = db.manuals.findIndex((m) => m.slug === slug);
-      const rev = db.revisions.find(
-        (r) => r.manualSlug === slug && r.id === revisionId,
-      );
-      if (idx === -1 || !rev) return null;
-
-      const now = new Date().toISOString();
-      const updated: CmsManual = {
-        ...db.manuals[idx],
-        title: rev.title,
-        markdown: rev.markdown,
-        updatedAt: now,
-        updatedBy: restoredBy,
-      };
-      db.manuals[idx] = updated;
-      db.revisions.push({
-        id: db.nextRevisionId++,
-        manualSlug: slug,
-        title: updated.title,
-        markdown: updated.markdown,
-        savedAt: now,
-        savedBy: restoredBy,
-      });
-      await writeDb(db);
-      return updated;
-    });
   },
 
   async listCustomTiers() {
@@ -265,7 +278,14 @@ export const fileCmsStore: CmsStore = {
       const now = new Date().toISOString();
       db.manuals = db.manuals.map((m) =>
         m.tierId === id
-          ? { ...m, placement: "unlisted", tierId: null, updatedAt: now }
+          ? {
+              ...m,
+              placement: "unlisted",
+              tierId: null,
+              draft: m.draft ? { ...m.draft, placement: "unlisted", tierId: null } : null,
+              version: m.version + 1,
+              updatedAt: now,
+            }
           : m,
       );
       await writeDb(db);

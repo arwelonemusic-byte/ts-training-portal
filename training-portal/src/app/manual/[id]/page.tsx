@@ -70,6 +70,21 @@ export default async function ManualPage({
         </div>
       )}
 
+      {manual.status === "published" && manual.draft && admin && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-amber/40 bg-accent-amber/10 px-4 py-3 text-sm text-accent-amber">
+          <span>
+            У статьи есть неопубликованные изменения. Здесь показана версия, которую
+            видят игроки.
+          </span>
+          <Link
+            href={`/admin/manuals/${manual.slug}`}
+            className="font-semibold underline hover:no-underline"
+          >
+            Открыть в редакторе
+          </Link>
+        </div>
+      )}
+
       <div className="flex gap-10">
         {/* Sidebar TOC — desktop only */}
         <aside className="hidden w-56 shrink-0 lg:block">

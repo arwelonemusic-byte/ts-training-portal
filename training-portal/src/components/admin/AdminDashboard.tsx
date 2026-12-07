@@ -202,6 +202,14 @@ export default function AdminDashboard({
             >
               {m.status === "published" ? "Опубликовано" : "Черновик"}
             </span>
+            {m.status === "published" && m.draft && (
+              <span
+                className="rounded-full border border-accent-amber/50 px-2 py-0.5 text-[11px] font-semibold text-accent-amber"
+                title="Правки сохранены, но ещё не опубликованы — игроки видят прежнюю версию"
+              >
+                Есть неопубликованные изменения
+              </span>
+            )}
             {m.testId && (
               <span className="rounded-full border border-border-military px-2 py-0.5 text-[11px] text-text-secondary">
                 Тест: {m.testId}

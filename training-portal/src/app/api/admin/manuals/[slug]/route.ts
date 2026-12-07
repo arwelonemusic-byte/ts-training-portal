@@ -5,7 +5,7 @@ import {
   getCoreTierMetas,
   listAvailableAnimations,
 } from "@/lib/cms/store";
-import type { ManualPlacement, ManualStatus } from "@/lib/cms/types";
+import type { CmsManual, ManualPlacement, ManualStatus } from "@/lib/cms/types";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +38,31 @@ export async function GET(
   });
 }
 
+type SaveAction = "save" | "publish" | "unpublish" | "discard";
+
+function conflictResponse(current: CmsManual) {
+  return NextResponse.json(
+    {
+      error: "Статью изменили, пока вы её редактировали",
+      conflict: {
+        updatedAt: current.updatedAt,
+        updatedBy: current.updatedBy,
+      },
+    },
+    { status: 409 },
+  );
+}
+
+/**
+ * Saves an article. `action` decides where the content goes:
+ * - save: a draft article is updated in place; a published one keeps its
+ *   live text and stores the content as pending changes.
+ * - publish: the content becomes the live article.
+ * - unpublish: the content is saved and the article is hidden from players.
+ * - discard: pending changes to a published article are dropped.
+ * `baseVersion` is the version the editor loaded; if someone saved since,
+ * the request fails with 409 unless `force` is set.
+ */
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ slug: string }> },
@@ -53,9 +78,11 @@ export async function PUT(
   }
 
   const body = (await request.json().catch(() => null)) as {
+    action?: string;
+    baseVersion?: number;
+    force?: boolean;
     title?: string;
     markdown?: string;
-    status?: string;
     placement?: string;
     tierId?: string | null;
     sortOrder?: number;
@@ -65,12 +92,46 @@ export async function PUT(
     return NextResponse.json({ error: "Некорректный JSON" }, { status: 400 });
   }
 
+  const action: SaveAction | null =
+    body.action === "save" ||
+    body.action === "publish" ||
+    body.action === "unpublish" ||
+    body.action === "discard"
+      ? body.action
+      : null;
+  if (!action) {
+    return NextResponse.json({ error: "Неизвестное действие" }, { status: 400 });
+  }
+
+  let expectedVersion: number | null = null;
+  if (!body.force) {
+    if (!Number.isInteger(body.baseVersion)) {
+      return NextResponse.json(
+        { error: "Не указана версия статьи" },
+        { status: 400 },
+      );
+    }
+    expectedVersion = Number(body.baseVersion);
+  }
+
+  const actor = auth.actor.displayName;
+
+  if (action === "discard") {
+    const result = await store.discardDraft(slug, expectedVersion, actor);
+    if (!result.ok) {
+      return result.reason === "conflict"
+        ? conflictResponse(result.current)
+        : NextResponse.json({ error: "Статья не найдена" }, { status: 404 });
+    }
+    const revisions = await store.listRevisions(slug);
+    return NextResponse.json({ manual: result.manual, revisions });
+  }
+
   const title = (body.title ?? "").trim();
   if (!title) {
     return NextResponse.json({ error: "Укажите заголовок статьи" }, { status: 400 });
   }
 
-  const status: ManualStatus = body.status === "draft" ? "draft" : "published";
   const placement: ManualPlacement =
     body.placement === "unlisted" ? "unlisted" : "tier";
   let tierId = body.tierId ? body.tierId.trim() : null;
@@ -93,22 +154,40 @@ export async function PUT(
     tierId = null;
   }
 
-  const manual = await store.updateManual(slug, {
+  const content = {
     title,
     markdown: body.markdown ?? "",
-    status,
     placement,
     tierId,
     sortOrder,
-    updatedBy: auth.actor.displayName,
+  };
+
+  let target: "live" | "draft" = "live";
+  let status: ManualStatus = existing.status;
+  if (action === "publish") {
+    status = "published";
+  } else if (action === "unpublish") {
+    status = "draft";
+  } else if (existing.status === "published") {
+    target = "draft";
+  }
+
+  const result = await store.saveManual(slug, {
+    target,
+    content,
+    status,
+    expectedVersion,
+    updatedBy: actor,
   });
 
-  if (!manual) {
-    return NextResponse.json({ error: "Статья не найдена" }, { status: 404 });
+  if (!result.ok) {
+    return result.reason === "conflict"
+      ? conflictResponse(result.current)
+      : NextResponse.json({ error: "Статья не найдена" }, { status: 404 });
   }
 
   const revisions = await store.listRevisions(slug);
-  return NextResponse.json({ manual, revisions });
+  return NextResponse.json({ manual: result.manual, revisions });
 }
 
 export async function DELETE(
@@ -126,7 +205,7 @@ export async function DELETE(
   }
   if (existing.isCore) {
     return NextResponse.json(
-      { error: "Базовые пособия нельзя удалить (можно скрыть как черновик)" },
+      { error: "Базовые пособия нельзя удалить (можно снять с публикации)" },
       { status: 400 },
     );
   }

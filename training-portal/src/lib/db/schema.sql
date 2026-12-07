@@ -33,7 +33,9 @@ CREATE TABLE IF NOT EXISTS cms_manuals (
   is_core    BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_by TEXT
+  updated_by TEXT,
+  version    INTEGER NOT NULL DEFAULT 1,  -- bumped on every write, for conflict checks
+  draft      JSONB                        -- unpublished edits to a published article
 );
 
 CREATE TABLE IF NOT EXISTS cms_manual_revisions (
