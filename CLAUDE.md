@@ -96,7 +96,7 @@ When a new animation is created or updated in `animations/`, the rendered GIF mu
 ## Deployment
 
 - **Production**: `https://training.tacticalshift.ru`, self-hosted on the Selectel server (`ssh slotbot-msk`, behind Caddy). Systemd service `ts-training-portal` (user `tsweb`, `127.0.0.1:3002`), app at `/opt/ts-web/ts-training-portal/training-portal`, env in `/etc/ts-training-portal.env`. Pushing does **not** deploy.
-- **Deploy**: push to `master`, then `ssh slotbot-msk /opt/ts-web/deploy-training-portal.sh` (git pull, `npm ci`, build with the `NEXT_PUBLIC_*` vars, restart). Server setup, the deploy scripts and the Caddy config are documented in the local `D:\VSCode_devrma-reforger\selectel-server` folder (`SERVER_INVENTORY.md`, `server-snapshot/`).
+- **Deploy**: push to `master`, then `ssh slotbot-msk /opt/ts-web/deploy-training-portal.sh` (git pull, `npm ci`, build with the `NEXT_PUBLIC_*` vars, restart). Server setup, the deploy scripts and the Caddy config are documented in the local `D:/VSCode_dev/arma-reforger/selectel-server` folder (`SERVER_INVENTORY.md`, `server-snapshot/`).
 - **Database**: local PostgreSQL 14 on the same server, database `training_portal` (role `tsweb_portal`). Nightly `pg_dumpall` to `/var/backups/postgres/`; take a `pg_dump training_portal` before a release that migrates the CMS schema.
 - **GitHub**: arwelonemusic-byte/ts-training-portal (renamed from TS-Training-Portal)
 - **Git identity**: Alex / arwelonemusic@gmail.com
