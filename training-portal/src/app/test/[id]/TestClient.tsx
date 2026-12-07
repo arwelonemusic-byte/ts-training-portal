@@ -2,16 +2,29 @@
 
 import { useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { testRegistry } from "@/data/tests";
 import { useUser } from "@/context/UserContext";
 
 type TransitionPhase = "idle" | "exit" | "enter";
 
-export default function TestClient({ testId }: { testId: string }) {
+/** A question as the player sees it: no correct answer. */
+export interface PlayerQuestion {
+  id: number;
+  question: string;
+  options: { key: string; text: string }[];
+}
+
+export default function TestClient({
+  testId,
+  title,
+  questions,
+}: {
+  testId: string;
+  title: string;
+  questions: PlayerQuestion[];
+}) {
   const router = useRouter();
-  const { isMockMode, refreshTestResults } = useUser();
-  const config = testRegistry[testId];
+  const { refreshTestResults } = useUser();
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<number, string>>({});
@@ -52,20 +65,6 @@ export default function TestClient({ testId }: { testId: string }) {
     [prefersReducedMotion],
   );
 
-  if (!config) {
-    return (
-      <div className="mx-auto max-w-2xl px-6 py-10 text-center">
-        <h1 className="mb-4 text-2xl font-bold text-text-primary">
-          Тест не найден
-        </h1>
-        <Link href="/" className="text-accent-red hover:underline">
-          Вернуться на главную
-        </Link>
-      </div>
-    );
-  }
-
-  const { questions, title } = config;
   const question = questions[currentIndex];
   const total = questions.length;
   const isLast = currentIndex === total - 1;
@@ -82,34 +81,26 @@ export default function TestClient({ testId }: { testId: string }) {
     setAnswers(newAnswers);
 
     if (isLast) {
-      if (isMockMode) {
-        // Mock mode: client-side grading via URL params (legacy flow)
-        const encoded = questions
-          .map((q) => newAnswers[q.id] ?? "")
-          .join(",");
-        router.push(
-          `/results?test=${testId}&a=${encodeURIComponent(encoded)}`,
-        );
-      } else {
-        // Real mode: POST to API for server-side grading
-        setIsSubmitting(true);
-        try {
-          const res = await fetch("/api/test-results", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ testId, answers: newAnswers }),
-          });
-          if (!res.ok) {
-            throw new Error(`Server responded with ${res.status}`);
-          }
-          const result = await res.json();
-          sessionStorage.setItem("lastTestResult", JSON.stringify(result));
-          await refreshTestResults();
-          router.push(`/results?test=${testId}&server=1`);
-        } catch (err) {
-          console.error("Failed to submit test:", err);
-          setIsSubmitting(false);
+      // Graded on the server, which holds the correct answers.
+      setIsSubmitting(true);
+      setSubmitError(null);
+      try {
+        const res = await fetch("/api/test-results", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ testId, answers: newAnswers }),
+        });
+        if (!res.ok) {
+          throw new Error(`Server responded with ${res.status}`);
         }
+        const result = await res.json();
+        sessionStorage.setItem("lastTestResult", JSON.stringify(result));
+        await refreshTestResults();
+        router.push(`/results?test=${encodeURIComponent(testId)}`);
+      } catch (err) {
+        console.error("Failed to submit test:", err);
+        setSubmitError("Не удалось отправить ответы. Проверьте соединение и попробуйте ещё раз.");
+        setIsSubmitting(false);
       }
     } else {
       transitionToNext(currentIndex + 1);
@@ -227,7 +218,7 @@ export default function TestClient({ testId }: { testId: string }) {
       <div style={{ marginTop: '32px' }}>
         <button
           onClick={handleNext}
-          disabled={!selectedKey || phase !== 'idle'}
+          disabled={!selectedKey || phase !== 'idle' || isSubmitting}
           className="w-full text-center text-[13px] font-black transition-all duration-150"
           style={{
             padding: '14px 16px',
@@ -237,8 +228,13 @@ export default function TestClient({ testId }: { testId: string }) {
             cursor: selectedKey ? 'pointer' : 'not-allowed',
           }}
         >
-          {isLast ? "Завершить тест" : "Следующий вопрос"}
+          {isLast ? (isSubmitting ? "Отправка..." : "Завершить тест") : "Следующий вопрос"}
         </button>
+        {submitError && (
+          <p role="alert" className="mt-3 text-center text-sm text-[#f08b80]">
+            {submitError}
+          </p>
+        )}
       </div>
     </div>
   );

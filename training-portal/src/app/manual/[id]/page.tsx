@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { testRegistry } from "@/data/tests";
 import { parseManualMarkdown } from "@/lib/parseManual";
 import { getAdminActor } from "@/lib/auth/admin";
 import { getCmsStore } from "@/lib/cms/store";
@@ -32,7 +31,7 @@ export default async function ManualPage({
     );
   }
 
-  const test = manual.testId ? testRegistry[manual.testId] : undefined;
+  const test = manual.testId ? manual.test : null;
   const html = manual.markdown ? parseManualMarkdown(manual.markdown) : "";
 
   return (

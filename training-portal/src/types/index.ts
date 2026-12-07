@@ -26,7 +26,6 @@ export interface TestQuestion {
   question: string;
   options: { key: string; text: string }[];
   correctKey: string;
-  explanation: string;
 }
 
 export interface TestResult {

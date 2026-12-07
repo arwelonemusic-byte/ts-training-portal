@@ -1,10 +1,10 @@
-import { testRegistry } from "@/data/tests";
 import { addBotReaction } from "@/lib/auth/discord";
 
 interface WebhookOptions {
   userId: string;
   username: string;
   testId: string;
+  testTitle: string;
   tierCompleted: boolean;
   tierTitle: string;
   requiresInGameConfirmation: boolean;
@@ -17,8 +17,7 @@ export async function sendTestPassedWebhook(options: WebhookOptions): Promise<vo
   const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
   if (!webhookUrl) return;
 
-  const { userId, username, testId, tierCompleted, tierTitle, requiresInGameConfirmation, isRefresh, rolesGranted } = options;
-  const testTitle = testRegistry[testId]?.title ?? testId;
+  const { userId, username, testId, testTitle, tierCompleted, tierTitle, requiresInGameConfirmation, isRefresh, rolesGranted } = options;
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL ?? "http://localhost:3000";
   const mention = `<@${userId}>`;
 

@@ -13,30 +13,31 @@ import { useRouter } from "next/navigation";
 import { parseManualMarkdown } from "@/lib/parseManual";
 import MarkdownManual from "@/components/MarkdownManual";
 import type {
-  CmsCustomTier,
   CmsManual,
   CmsManualDraft,
   CmsManualRevision,
   CmsManualRevisionSummary,
+  CmsTab,
+  CmsTest,
+  CmsTier,
   ManualPlacement,
   ManualStatus,
 } from "@/lib/cms/types";
-import type { CoreTierMeta } from "@/lib/cms/store";
-import { AVAILABLE_DISCORD_ROLES, transliterateToSlug } from "@/lib/cms/slug";
+import { transliterateToSlug } from "@/lib/cms/slug";
 
 interface ManualEditorProps {
   mode: "create" | "edit";
   initialManual?: CmsManual;
   initialRevisions?: CmsManualRevisionSummary[];
-  initialCustomTiers: CmsCustomTier[];
-  coreTiers: CoreTierMeta[];
+  tabs: CmsTab[];
+  tiers: CmsTier[];
   animations: string[];
   defaultTierId?: string | null;
   defaultPlacement?: ManualPlacement;
 }
 
 type LayoutMode = "split" | "editor" | "preview";
-type PlacementChoice = "existing_tier" | "new_extra_tier" | "unlisted";
+type PlacementChoice = "existing_tier" | "unlisted";
 type SaveAction = "save" | "publish" | "unpublish" | "discard";
 
 const DEFAULT_MARKDOWN = "## Введение\n\nНачните писать материал здесь.\n";
@@ -47,7 +48,7 @@ function snapshotOf(content: {
   markdown: string;
   placementChoice: PlacementChoice;
   tierId: string;
-  sortOrder: number;
+  test: CmsTest | null;
 }): string {
   return JSON.stringify(content);
 }
@@ -71,8 +72,8 @@ export default function ManualEditor({
   mode,
   initialManual,
   initialRevisions = [],
-  initialCustomTiers,
-  coreTiers,
+  tabs,
+  tiers,
   animations,
   defaultTierId,
   defaultPlacement,
@@ -84,7 +85,7 @@ export default function ManualEditor({
 
   // A published article with pending changes opens on those changes.
   const initialContent = initialManual?.draft ?? initialManual;
-  const fallbackTierId = defaultTierId ?? coreTiers[0]?.id ?? "basic";
+  const fallbackTierId = defaultTierId ?? tiers[0]?.id ?? "basic";
 
   const [title, setTitle] = useState(initialContent?.title ?? "");
   const [slug, setSlug] = useState(initialManual?.slug ?? "");
@@ -101,10 +102,7 @@ export default function ManualEditor({
   const [tierId, setTierId] = useState<string>(
     initialContent?.tierId ?? fallbackTierId,
   );
-  const [sortOrder, setSortOrder] = useState<number>(
-    initialContent?.sortOrder ?? 100,
-  );
-  const customTiers = initialCustomTiers;
+  const [test, setTest] = useState<CmsTest | null>(initialContent?.test ?? null);
 
   // What the server holds: whether players see the article, whether it has
   // unpublished changes, and the version our next save must be based on.
@@ -125,11 +123,6 @@ export default function ManualEditor({
     updatedBy: string | null;
     action: SaveAction;
   } | null>(null);
-
-  // Inline new "Допы" card fields (create mode)
-  const [newTierTitle, setNewTierTitle] = useState("");
-  const [newTierDescription, setNewTierDescription] = useState("");
-  const [newTierRoles, setNewTierRoles] = useState<string[]>([]);
 
   // Editor state
   const [layout, setLayout] = useState<LayoutMode>("split");
@@ -154,28 +147,14 @@ export default function ManualEditor({
           ? "unlisted"
           : "existing_tier",
       tierId: initialContent?.tierId ?? fallbackTierId,
-      sortOrder: initialContent?.sortOrder ?? 100,
+      test: initialContent?.test ?? null,
     }),
   );
 
-  const isDirty = useMemo(() => {
-    if (mode === "create" && placementChoice === "new_extra_tier" && newTierTitle) {
-      return true;
-    }
-    return (
-      snapshotOf({ title, markdown, placementChoice, tierId, sortOrder }) !==
-      savedSnapshot
-    );
-  }, [
-    mode,
-    placementChoice,
-    newTierTitle,
-    title,
-    markdown,
-    tierId,
-    sortOrder,
-    savedSnapshot,
-  ]);
+  const isDirty = useMemo(
+    () => snapshotOf({ title, markdown, placementChoice, tierId, test }) !== savedSnapshot,
+    [placementChoice, title, markdown, tierId, test, savedSnapshot],
+  );
 
   const isPublished = mode === "edit" && liveStatus === "published";
   const canPublish = mode === "create" || !isPublished || isDirty || Boolean(pendingDraft);
@@ -347,13 +326,15 @@ export default function ManualEditor({
     setPendingDraft(manual.draft);
     setVersion(manual.version);
     setLastSaved({ at: manual.updatedAt, by: manual.updatedBy });
+    // The server renumbers answer keys and new question ids; take its copy.
+    setTest(content.test);
     setSavedSnapshot(
       snapshotOf({
         title: content.title,
         markdown: content.markdown,
         placementChoice: content.placement === "unlisted" ? "unlisted" : "existing_tier",
         tierId: content.tierId ?? tierId,
-        sortOrder: content.sortOrder,
+        test: content.test,
       }),
     );
   }
@@ -369,15 +350,6 @@ export default function ManualEditor({
         }
         if (mode === "create" && !slug.trim()) {
           showToast("err", "Укажите адрес страницы");
-          setMetaOpen(true);
-          return;
-        }
-        if (
-          mode === "create" &&
-          placementChoice === "new_extra_tier" &&
-          !newTierTitle.trim()
-        ) {
-          showToast("err", "Укажите название новой карточки «Допы»");
           setMetaOpen(true);
           return;
         }
@@ -399,16 +371,7 @@ export default function ManualEditor({
               status: action === "publish" ? "published" : "draft",
               placement,
               tierId: placement === "tier" ? tierId : null,
-              sortOrder,
-              ...(placementChoice === "new_extra_tier"
-                ? {
-                    newTier: {
-                      title: newTierTitle.trim(),
-                      description: newTierDescription.trim(),
-                      requiredRoles: newTierRoles,
-                    },
-                  }
-                : {}),
+              test,
             }),
           });
           const data = await res.json();
@@ -434,7 +397,7 @@ export default function ManualEditor({
               markdown,
               placement,
               tierId: placement === "tier" ? tierId : null,
-              sortOrder,
+              test,
             }),
           },
         );
@@ -455,7 +418,6 @@ export default function ManualEditor({
           setMarkdown(manual.markdown);
           setPlacementChoice(manual.placement === "unlisted" ? "unlisted" : "existing_tier");
           if (manual.tierId) setTierId(manual.tierId);
-          setSortOrder(manual.sortOrder);
         }
         applyServerManual(manual);
         setRevisions(data.revisions ?? []);
@@ -485,12 +447,9 @@ export default function ManualEditor({
       mode,
       slug,
       placementChoice,
-      newTierTitle,
-      newTierDescription,
-      newTierRoles,
       markdown,
       tierId,
-      sortOrder,
+      test,
       version,
       initialManual,
       router,
@@ -654,8 +613,6 @@ export default function ManualEditor({
     }
   }
 
-  const basicsTiers = coreTiers.filter((t) => t.group === "basics");
-  const coreExtrasTiers = coreTiers.filter((t) => t.group === "extras");
 
   return (
     <div className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6">
@@ -925,7 +882,7 @@ export default function ManualEditor({
       {/* Collapsible metadata panel */}
       {metaOpen && (
         <div className="mb-4 rounded-2xl border border-border-military bg-bg-card p-5">
-          <div className="grid gap-4 md:grid-cols-4">
+          <div className="grid gap-4 md:grid-cols-3">
             <div className="md:col-span-2">
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
                 Заголовок статьи
@@ -941,155 +898,61 @@ export default function ManualEditor({
 
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                URL Slug
+                Адрес страницы
               </label>
-              <input
-                type="text"
-                value={slug}
-                readOnly={mode === "edit"}
-                onChange={(e) => {
-                  setSlugManuallyEdited(true);
-                  setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
-                }}
-                placeholder="uav-operations"
-                className={`w-full rounded-lg border border-border-military px-3 py-2 font-mono text-sm outline-none ${
-                  mode === "edit"
-                    ? "bg-bg-elevated text-text-secondary"
-                    : "bg-bg-primary text-text-primary focus:border-accent-red"
-                }`}
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                Порядок в карточке
-              </label>
-              <input
-                type="number"
-                value={sortOrder}
-                onChange={(e) => setSortOrder(Number(e.target.value) || 0)}
-                className="w-full rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-              />
+              <div className="flex items-center rounded-lg border border-border-military bg-bg-primary text-sm focus-within:border-accent-red">
+                <span className="pl-3 font-mono text-text-muted">/manual/</span>
+                <input
+                  type="text"
+                  value={slug}
+                  readOnly={mode === "edit"}
+                  title={mode === "edit" ? "Адрес нельзя изменить после создания: на него могут вести ссылки" : undefined}
+                  onChange={(e) => {
+                    setSlugManuallyEdited(true);
+                    setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
+                  }}
+                  placeholder="uav-operations"
+                  className={`w-full min-w-0 bg-transparent py-2 pr-3 font-mono outline-none ${
+                    mode === "edit" ? "text-text-secondary" : "text-text-primary"
+                  }`}
+                />
+              </div>
             </div>
           </div>
 
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                Размещение на главной
-              </label>
-              <select
-                value={placementChoice}
-                onChange={(e) =>
-                  setPlacementChoice(e.target.value as PlacementChoice)
+          <div className="mt-4">
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
+              Где статья на главной
+            </label>
+            <select
+              value={placementChoice === "unlisted" ? "" : tierId}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setPlacementChoice("existing_tier");
+                  setTierId(e.target.value);
+                } else {
+                  setPlacementChoice("unlisted");
                 }
-                className="w-full rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-              >
-                <option value="existing_tier">Прикрепить к карточке раздела</option>
-                {mode === "create" && (
-                  <option value="new_extra_tier">
-                    Создать новую карточку в «Допы»
-                  </option>
-                )}
-                <option value="unlisted">
-                  Только по прямой ссылке (вне разделов)
-                </option>
-              </select>
-            </div>
-
-            {placementChoice === "existing_tier" && (
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                  Карточка раздела
-                </label>
-                <select
-                  value={tierId}
-                  onChange={(e) => setTierId(e.target.value)}
-                  className="w-full rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-                >
-                  <optgroup label="Основы">
-                    {basicsTiers.map((t) => (
+              }}
+              className="w-full rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red md:w-1/2"
+            >
+              {tabs.map((tab) => (
+                <optgroup key={tab.id} label={tab.title}>
+                  {tiers
+                    .filter((t) => t.tabId === tab.id)
+                    .map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.title}
                       </option>
                     ))}
-                  </optgroup>
-                  <optgroup label="Допы">
-                    {coreExtrasTiers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.title}
-                      </option>
-                    ))}
-                    {customTiers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.title}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-              </div>
-            )}
+                </optgroup>
+              ))}
+              <option value="">Нигде — только по прямой ссылке</option>
+            </select>
+            <p className="mt-1.5 text-xs text-text-muted">
+              Порядок статей внутри карточки меняется в списке статей.
+            </p>
           </div>
-
-          {mode === "create" && placementChoice === "new_extra_tier" && (
-            <div className="mt-4 rounded-xl border border-border-military bg-bg-elevated p-4">
-              <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-accent-amber">
-                Параметры новой карточки «Допы»
-              </p>
-              <div className="grid gap-3 md:grid-cols-2">
-                <input
-                  type="text"
-                  value={newTierTitle}
-                  onChange={(e) => setNewTierTitle(e.target.value)}
-                  placeholder="Название карточки"
-                  className="rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-                />
-                <input
-                  type="text"
-                  value={newTierDescription}
-                  onChange={(e) => setNewTierDescription(e.target.value)}
-                  placeholder="Описание карточки (по желанию)"
-                  className="rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-                />
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="text-xs text-text-secondary">
-                  Требуемые роли:
-                </span>
-                {AVAILABLE_DISCORD_ROLES.map((r) => {
-                  const active = newTierRoles.includes(r);
-                  return (
-                    <button
-                      type="button"
-                      key={r}
-                      onClick={() =>
-                        setNewTierRoles((prev) =>
-                          prev.includes(r)
-                            ? prev.filter((x) => x !== r)
-                            : [...prev, r],
-                        )
-                      }
-                      className={`cursor-pointer rounded border px-2.5 py-1 text-xs ${
-                        active
-                          ? "border-accent-red bg-accent-red/15 text-text-primary"
-                          : "border-border-military bg-bg-primary text-text-secondary"
-                      }`}
-                    >
-                      {r}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {mode === "edit" && initialManual && (
-            <div className="mt-4 border-t border-border-subtle pt-3 text-xs text-text-muted">
-              {initialManual.testId
-                ? `К статье привязан тест (${initialManual.testId}), поэтому её нельзя удалить.`
-                : "Справочный материал, без теста."}
-            </div>
-          )}
         </div>
       )}
 

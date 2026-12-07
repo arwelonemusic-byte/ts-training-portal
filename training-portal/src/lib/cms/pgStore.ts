@@ -1,18 +1,20 @@
 import { getDb } from "@/lib/db";
 import {
   buildInitialSeed,
-  type CmsCustomTier,
   type CmsManual,
   type CmsManualDraft,
   type CmsManualRevision,
   type CmsManualRevisionSummary,
   type CmsStore,
+  type CmsTab,
+  type CmsTest,
+  type CmsTier,
   type CreateManualInput,
   type ManualPlacement,
   type ManualStatus,
   type SaveManualInput,
   type SaveManualResult,
-  type UpsertTierInput,
+  type TierSettings,
 } from "./types";
 
 interface ManualRow {
@@ -24,12 +26,13 @@ interface ManualRow {
   tier_id: string | null;
   sort_order: number;
   test_id: string | null;
+  test: CmsTest | string | null;
   is_core: boolean;
   created_at: Date | string;
   updated_at: Date | string;
   updated_by: string | null;
   version: number;
-  draft: CmsManualDraft | string | null;
+  draft: (Partial<CmsManualDraft> & { title: string }) | string | null;
 }
 
 interface RevisionSummaryRow {
@@ -44,21 +47,89 @@ interface RevisionRow extends RevisionSummaryRow {
   markdown: string;
 }
 
-interface TierRow {
+interface TabRow {
   id: string;
   title: string;
-  description: string;
-  required_roles: string[] | string;
   sort_order: number;
   created_at: Date | string;
   updated_at: Date | string;
 }
 
+interface TierRow {
+  id: string;
+  tab_id: string;
+  title: string;
+  description: string;
+  required_roles: string[] | string;
+  grants_role: string | null;
+  bot_roles: string[] | string;
+  requires_in_game_confirmation: boolean;
+  sort_order: number;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+const MANUAL_COLS = [
+  "slug",
+  "title",
+  "markdown",
+  "status",
+  "placement",
+  "tier_id",
+  "sort_order",
+  "test_id",
+  "test",
+  "is_core",
+  "created_at",
+  "updated_at",
+  "updated_by",
+  "version",
+  "draft",
+];
+
+const TIER_COLS = [
+  "id",
+  "tab_id",
+  "title",
+  "description",
+  "required_roles",
+  "grants_role",
+  "bot_roles",
+  "requires_in_game_confirmation",
+  "sort_order",
+  "created_at",
+  "updated_at",
+];
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
+function parseJson<T>(value: T | string | null): T | null {
+  if (value === null || value === undefined) return null;
+  return typeof value === "string" ? (JSON.parse(value) as T) : value;
+}
+
+function toJson(value: unknown): string | null {
+  return value === null || value === undefined ? null : JSON.stringify(value);
+}
+
 function mapManual(row: ManualRow): CmsManual {
+  const test = parseJson<CmsTest>(row.test);
+  const rawDraft = parseJson(row.draft);
+  // Drafts saved before tests moved here have no `test` key: they keep the
+  // live test.
+  const draft: CmsManualDraft | null = rawDraft
+    ? {
+        title: rawDraft.title,
+        markdown: rawDraft.markdown ?? "",
+        placement: rawDraft.placement === "unlisted" ? "unlisted" : "tier",
+        tierId: rawDraft.tierId ?? null,
+        test: rawDraft.test === undefined ? test : rawDraft.test,
+        savedAt: rawDraft.savedAt ?? toIso(row.updated_at),
+        savedBy: rawDraft.savedBy ?? null,
+      }
+    : null;
   return {
     slug: row.slug,
     title: row.title,
@@ -68,15 +139,13 @@ function mapManual(row: ManualRow): CmsManual {
     tierId: row.tier_id,
     sortOrder: Number(row.sort_order),
     testId: row.test_id,
+    test,
     isCore: Boolean(row.is_core),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
     updatedBy: row.updated_by,
     version: Number(row.version),
-    draft:
-      typeof row.draft === "string"
-        ? (JSON.parse(row.draft) as CmsManualDraft)
-        : (row.draft ?? null),
+    draft,
   };
 }
 
@@ -97,17 +166,26 @@ function mapRevision(row: RevisionRow): CmsManualRevision {
   };
 }
 
-function mapTier(row: TierRow): CmsCustomTier {
-  const roles = Array.isArray(row.required_roles)
-    ? row.required_roles
-    : typeof row.required_roles === "string"
-      ? (JSON.parse(row.required_roles) as string[])
-      : [];
+function mapTab(row: TabRow): CmsTab {
   return {
     id: row.id,
     title: row.title,
+    sortOrder: Number(row.sort_order),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapTier(row: TierRow): CmsTier {
+  return {
+    id: row.id,
+    tabId: row.tab_id,
+    title: row.title,
     description: row.description,
-    requiredRoles: roles,
+    requiredRoles: parseJson<string[]>(row.required_roles) ?? [],
+    grantsRole: row.grants_role,
+    botRoles: parseJson<string[]>(row.bot_roles) ?? [],
+    requiresInGameConfirmation: Boolean(row.requires_in_game_confirmation),
     sortOrder: Number(row.sort_order),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
@@ -119,6 +197,25 @@ let readyPromise: Promise<void> | null = null;
 async function initSchemaAndSeed(): Promise<void> {
   const sql = getDb();
 
+  // One-time steps record themselves here, so that something an editor
+  // deleted (a card, a test) is not seeded back on the next start.
+  await sql`
+    CREATE TABLE IF NOT EXISTS cms_meta (
+      key   VARCHAR(64) PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT ''
+    )
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS cms_tabs (
+      id         VARCHAR(64) PRIMARY KEY,
+      title      TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 100,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
   await sql`
     CREATE TABLE IF NOT EXISTS cms_tiers (
       id             VARCHAR(64) PRIMARY KEY,
@@ -129,6 +226,16 @@ async function initSchemaAndSeed(): Promise<void> {
       created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
+  `;
+
+  // Added when cards moved from code into the CMS. Cards created before
+  // then were always «Допы» cards.
+  await sql`
+    ALTER TABLE cms_tiers
+      ADD COLUMN IF NOT EXISTS tab_id VARCHAR(64) NOT NULL DEFAULT 'extras',
+      ADD COLUMN IF NOT EXISTS grants_role TEXT,
+      ADD COLUMN IF NOT EXISTS bot_roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+      ADD COLUMN IF NOT EXISTS requires_in_game_confirmation BOOLEAN NOT NULL DEFAULT FALSE
   `;
 
   await sql`
@@ -148,6 +255,15 @@ async function initSchemaAndSeed(): Promise<void> {
     )
   `;
 
+  // Added later: a write counter for conflict detection, pending drafts,
+  // and the article's test.
+  await sql`
+    ALTER TABLE cms_manuals
+      ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1,
+      ADD COLUMN IF NOT EXISTS draft JSONB,
+      ADD COLUMN IF NOT EXISTS test JSONB
+  `;
+
   await sql`
     CREATE TABLE IF NOT EXISTS cms_manual_revisions (
       id          SERIAL PRIMARY KEY,
@@ -159,28 +275,25 @@ async function initSchemaAndSeed(): Promise<void> {
     )
   `;
 
-  // Added after the first release: pending drafts and a write counter for
-  // conflict detection.
-  await sql`
-    ALTER TABLE cms_manuals
-      ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1,
-      ADD COLUMN IF NOT EXISTS draft JSONB
-  `;
-
   await sql`
     CREATE INDEX IF NOT EXISTS idx_cms_revisions_slug_saved
       ON cms_manual_revisions(manual_slug, saved_at DESC)
+  `;
+
+  // Article slugs (up to 63 characters) are the result keys of new tests.
+  await sql`
+    ALTER TABLE IF EXISTS test_results ALTER COLUMN test_id TYPE VARCHAR(64)
   `;
 
   const seed = buildInitialSeed();
   for (const m of seed.manuals) {
     const inserted = (await sql`
       INSERT INTO cms_manuals (
-        slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, updated_by
+        slug, title, markdown, status, placement, tier_id, sort_order, test_id, test, is_core, updated_by
       )
       VALUES (
         ${m.slug}, ${m.title}, ${m.markdown}, ${m.status}, ${m.placement},
-        ${m.tierId}, ${m.sortOrder}, ${m.testId}, ${m.isCore}, ${m.updatedBy}
+        ${m.tierId}, ${m.sortOrder}, ${m.testId}, ${toJson(m.test)}::jsonb, ${m.isCore}, ${m.updatedBy}
       )
       ON CONFLICT (slug) DO NOTHING
       RETURNING slug
@@ -192,6 +305,50 @@ async function initSchemaAndSeed(): Promise<void> {
         VALUES (${m.slug}, ${m.title}, ${m.markdown}, ${m.updatedBy})
       `;
     }
+  }
+
+  const done = new Set(
+    ((await sql`SELECT key FROM cms_meta`) as { key: string }[]).map((r) => r.key),
+  );
+
+  // The tabs and core cards that used to be hard-coded in training.ts.
+  if (!done.has("seed:structure")) {
+    for (const t of seed.tabs) {
+      await sql`
+        INSERT INTO cms_tabs (id, title, sort_order)
+        VALUES (${t.id}, ${t.title}, ${t.sortOrder})
+        ON CONFLICT (id) DO NOTHING
+      `;
+    }
+    for (const t of seed.tiers) {
+      await sql`
+        INSERT INTO cms_tiers (
+          id, tab_id, title, description, required_roles, grants_role, bot_roles,
+          requires_in_game_confirmation, sort_order
+        )
+        VALUES (
+          ${t.id}, ${t.tabId}, ${t.title}, ${t.description},
+          ${JSON.stringify(t.requiredRoles)}::jsonb, ${t.grantsRole},
+          ${JSON.stringify(t.botRoles)}::jsonb, ${t.requiresInGameConfirmation}, ${t.sortOrder}
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
+    }
+    await sql`INSERT INTO cms_meta (key) VALUES ('seed:structure') ON CONFLICT DO NOTHING`;
+  }
+
+  // Tests used to live in src/data/tests. Articles that still point at one
+  // get it copied in.
+  if (!done.has("seed:tests")) {
+    for (const m of seed.manuals) {
+      if (!m.test || !m.testId) continue;
+      await sql`
+        UPDATE cms_manuals
+        SET test = ${JSON.stringify(m.test)}::jsonb
+        WHERE slug = ${m.slug} AND test_id = ${m.testId} AND test IS NULL
+      `;
+    }
+    await sql`INSERT INTO cms_meta (key) VALUES ('seed:tests') ON CONFLICT DO NOTHING`;
   }
 }
 
@@ -210,7 +367,7 @@ export const pgCmsStore: CmsStore = {
     await ensureReady();
     const sql = getDb();
     const rows = (await sql`
-      SELECT slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, created_at, updated_at, updated_by, version, draft
+      SELECT ${sql(MANUAL_COLS)}
       FROM cms_manuals
       ORDER BY sort_order ASC, created_at ASC
     `) as ManualRow[];
@@ -221,7 +378,7 @@ export const pgCmsStore: CmsStore = {
     await ensureReady();
     const sql = getDb();
     const rows = (await sql`
-      SELECT slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, created_at, updated_at, updated_by, version, draft
+      SELECT ${sql(MANUAL_COLS)}
       FROM cms_manuals
       WHERE slug = ${slug}
       LIMIT 1
@@ -234,13 +391,14 @@ export const pgCmsStore: CmsStore = {
     const sql = getDb();
     const rows = (await sql`
       INSERT INTO cms_manuals (
-        slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, updated_by
+        slug, title, markdown, status, placement, tier_id, sort_order, test_id, test, is_core, updated_by
       )
       VALUES (
         ${input.slug}, ${input.title}, ${input.markdown}, ${input.status},
-        ${input.placement}, ${input.tierId}, ${input.sortOrder}, ${null}, ${false}, ${input.updatedBy}
+        ${input.placement}, ${input.tierId}, ${input.sortOrder},
+        ${input.test ? input.slug : null}, ${toJson(input.test)}::jsonb, ${false}, ${input.updatedBy}
       )
-      RETURNING slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, created_at, updated_at, updated_by, version, draft
+      RETURNING ${sql(MANUAL_COLS)}
     `) as ManualRow[];
 
     await sql`
@@ -256,9 +414,10 @@ export const pgCmsStore: CmsStore = {
     const sql = getDb();
     const c = input.content;
     const expected = input.expectedVersion;
+    const testJson = toJson(c.test);
 
     // The version check is in the WHERE clause, so two saves racing each
-    // other cannot both succeed.
+    // other cannot both succeed. SET expressions see the row's old values.
     const rows = (input.target === "live"
       ? await sql`
           UPDATE cms_manuals
@@ -267,15 +426,23 @@ export const pgCmsStore: CmsStore = {
             markdown = ${c.markdown},
             status = ${input.status},
             placement = ${c.placement},
+            sort_order = CASE
+              WHEN tier_id IS DISTINCT FROM ${c.tierId}::varchar THEN ${input.sortOrderIfMoved}::int
+              ELSE sort_order
+            END,
             tier_id = ${c.tierId},
-            sort_order = ${c.sortOrder},
+            test = ${testJson}::jsonb,
+            test_id = CASE
+              WHEN ${testJson}::jsonb IS NULL THEN NULL
+              ELSE COALESCE(test_id, slug)
+            END,
             draft = NULL,
             version = version + 1,
             updated_at = NOW(),
             updated_by = ${input.updatedBy}
           WHERE slug = ${slug}
             AND (${expected}::int IS NULL OR version = ${expected}::int)
-          RETURNING slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, created_at, updated_at, updated_by, version, draft
+          RETURNING ${sql(MANUAL_COLS)}
         `
       : await sql`
           UPDATE cms_manuals
@@ -290,7 +457,7 @@ export const pgCmsStore: CmsStore = {
             updated_by = ${input.updatedBy}
           WHERE slug = ${slug}
             AND (${expected}::int IS NULL OR version = ${expected}::int)
-          RETURNING slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, created_at, updated_at, updated_by, version, draft
+          RETURNING ${sql(MANUAL_COLS)}
         `) as ManualRow[];
 
     if (!rows[0]) {
@@ -319,7 +486,7 @@ export const pgCmsStore: CmsStore = {
         updated_by = ${updatedBy}
       WHERE slug = ${slug}
         AND (${expectedVersion}::int IS NULL OR version = ${expectedVersion}::int)
-      RETURNING slug, title, markdown, status, placement, tier_id, sort_order, test_id, is_core, created_at, updated_at, updated_by, version, draft
+      RETURNING ${sql(MANUAL_COLS)}
     `) as ManualRow[];
 
     if (!rows[0]) {
@@ -339,6 +506,20 @@ export const pgCmsStore: CmsStore = {
       RETURNING slug
     `) as { slug: string }[];
     return rows.length > 0;
+  },
+
+  async reorderManuals(tierId: string, slugs: string[]) {
+    await ensureReady();
+    const sql = getDb();
+    await sql.begin(async (tx) => {
+      for (const [index, slug] of slugs.entries()) {
+        await tx`
+          UPDATE cms_manuals
+          SET sort_order = ${(index + 1) * 10}
+          WHERE slug = ${slug} AND placement = 'tier' AND tier_id = ${tierId}
+        `;
+      }
+    });
   },
 
   async listRevisions(slug: string) {
@@ -366,22 +547,77 @@ export const pgCmsStore: CmsStore = {
     return rows[0] ? mapRevision(rows[0]) : null;
   },
 
-  async listCustomTiers() {
+  async listTabs() {
     await ensureReady();
     const sql = getDb();
     const rows = (await sql`
-      SELECT id, title, description, required_roles, sort_order, created_at, updated_at
+      SELECT id, title, sort_order, created_at, updated_at
+      FROM cms_tabs
+      ORDER BY sort_order ASC, created_at ASC
+    `) as TabRow[];
+    return rows.map(mapTab);
+  },
+
+  async createTab(input) {
+    await ensureReady();
+    const sql = getDb();
+    const rows = (await sql`
+      INSERT INTO cms_tabs (id, title, sort_order)
+      VALUES (${input.id}, ${input.title}, ${input.sortOrder})
+      RETURNING id, title, sort_order, created_at, updated_at
+    `) as TabRow[];
+    return mapTab(rows[0]);
+  },
+
+  async renameTab(id, title) {
+    await ensureReady();
+    const sql = getDb();
+    const rows = (await sql`
+      UPDATE cms_tabs SET title = ${title}, updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING id, title, sort_order, created_at, updated_at
+    `) as TabRow[];
+    return rows[0] ? mapTab(rows[0]) : null;
+  },
+
+  async deleteTab(id) {
+    await ensureReady();
+    const sql = getDb();
+    const rows = (await sql`
+      DELETE FROM cms_tabs
+      WHERE id = ${id}
+        AND NOT EXISTS (SELECT 1 FROM cms_tiers WHERE tab_id = ${id})
+      RETURNING id
+    `) as { id: string }[];
+    return rows.length > 0;
+  },
+
+  async reorderTabs(ids) {
+    await ensureReady();
+    const sql = getDb();
+    await sql.begin(async (tx) => {
+      for (const [index, id] of ids.entries()) {
+        await tx`UPDATE cms_tabs SET sort_order = ${(index + 1) * 10} WHERE id = ${id}`;
+      }
+    });
+  },
+
+  async listTiers() {
+    await ensureReady();
+    const sql = getDb();
+    const rows = (await sql`
+      SELECT ${sql(TIER_COLS)}
       FROM cms_tiers
       ORDER BY sort_order ASC, created_at ASC
     `) as TierRow[];
     return rows.map(mapTier);
   },
 
-  async getCustomTier(id: string) {
+  async getTier(id: string) {
     await ensureReady();
     const sql = getDb();
     const rows = (await sql`
-      SELECT id, title, description, required_roles, sort_order, created_at, updated_at
+      SELECT ${sql(TIER_COLS)}
       FROM cms_tiers
       WHERE id = ${id}
       LIMIT 1
@@ -389,57 +625,75 @@ export const pgCmsStore: CmsStore = {
     return rows[0] ? mapTier(rows[0]) : null;
   },
 
-  async createCustomTier(input: UpsertTierInput & { id: string }) {
+  async createTier(input) {
     await ensureReady();
     const sql = getDb();
     const rows = (await sql`
-      INSERT INTO cms_tiers (id, title, description, required_roles, sort_order)
-      VALUES (
-        ${input.id}, ${input.title}, ${input.description},
-        ${JSON.stringify(input.requiredRoles)}::jsonb, ${input.sortOrder}
+      INSERT INTO cms_tiers (
+        id, tab_id, title, description, required_roles, grants_role, bot_roles,
+        requires_in_game_confirmation, sort_order
       )
-      RETURNING id, title, description, required_roles, sort_order, created_at, updated_at
+      VALUES (
+        ${input.id}, ${input.tabId}, ${input.title}, ${input.description},
+        ${JSON.stringify(input.requiredRoles)}::jsonb, ${input.grantsRole},
+        ${JSON.stringify(input.botRoles)}::jsonb, ${input.requiresInGameConfirmation},
+        ${input.sortOrder}
+      )
+      RETURNING ${sql(TIER_COLS)}
     `) as TierRow[];
     return mapTier(rows[0]);
   },
 
-  async updateCustomTier(id: string, input: UpsertTierInput) {
+  async updateTier(id: string, input: TierSettings) {
     await ensureReady();
     const sql = getDb();
+    // Moving to another tab puts the card at the end of it.
     const rows = (await sql`
       UPDATE cms_tiers
       SET
+        sort_order = CASE
+          WHEN tab_id = ${input.tabId} THEN sort_order
+          ELSE (SELECT COALESCE(MAX(sort_order), 0) + 10 FROM cms_tiers WHERE tab_id = ${input.tabId})
+        END,
+        tab_id = ${input.tabId},
         title = ${input.title},
         description = ${input.description},
         required_roles = ${JSON.stringify(input.requiredRoles)}::jsonb,
-        sort_order = ${input.sortOrder},
+        grants_role = ${input.grantsRole},
+        bot_roles = ${JSON.stringify(input.botRoles)}::jsonb,
+        requires_in_game_confirmation = ${input.requiresInGameConfirmation},
         updated_at = NOW()
       WHERE id = ${id}
-      RETURNING id, title, description, required_roles, sort_order, created_at, updated_at
+      RETURNING ${sql(TIER_COLS)}
     `) as TierRow[];
     return rows[0] ? mapTier(rows[0]) : null;
   },
 
-  async deleteCustomTier(id: string) {
+  async deleteTier(id: string) {
     await ensureReady();
     const sql = getDb();
-    await sql`
-      UPDATE cms_manuals
-      SET placement = 'unlisted', tier_id = NULL, version = version + 1, updated_at = NOW()
-      WHERE tier_id = ${id}
-    `;
-    // A pending draft may still point at the deleted card.
-    await sql`
-      UPDATE cms_manuals
-      SET draft = jsonb_set(jsonb_set(draft, '{placement}', '"unlisted"'), '{tierId}', 'null'),
-          version = version + 1
-      WHERE draft->>'tierId' = ${id}
-    `;
     const rows = (await sql`
       DELETE FROM cms_tiers
       WHERE id = ${id}
+        AND NOT EXISTS (
+          SELECT 1 FROM cms_manuals
+          WHERE tier_id = ${id} OR draft->>'tierId' = ${id}
+        )
       RETURNING id
     `) as { id: string }[];
     return rows.length > 0;
+  },
+
+  async reorderTiers(tabId, ids) {
+    await ensureReady();
+    const sql = getDb();
+    await sql.begin(async (tx) => {
+      for (const [index, id] of ids.entries()) {
+        await tx`
+          UPDATE cms_tiers SET sort_order = ${(index + 1) * 10}
+          WHERE id = ${id} AND tab_id = ${tabId}
+        `;
+      }
+    });
   },
 };

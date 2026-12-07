@@ -2,7 +2,6 @@ import Link from "next/link";
 import { getAdminActor } from "@/lib/auth/admin";
 import {
   getCmsStore,
-  getCoreTierMetas,
   listAvailableAnimations,
 } from "@/lib/cms/store";
 import AdminForbidden from "@/components/admin/AdminForbidden";
@@ -36,9 +35,10 @@ export default async function EditManualPage({
     );
   }
 
-  const [revisions, customTiers, animations] = await Promise.all([
+  const [revisions, tabs, tiers, animations] = await Promise.all([
     store.listRevisions(slug),
-    store.listCustomTiers(),
+    store.listTabs(),
+    store.listTiers(),
     listAvailableAnimations(),
   ]);
 
@@ -47,8 +47,8 @@ export default async function EditManualPage({
       mode="edit"
       initialManual={manual}
       initialRevisions={revisions}
-      initialCustomTiers={customTiers}
-      coreTiers={getCoreTierMetas()}
+      tabs={tabs}
+      tiers={tiers}
       animations={animations}
     />
   );

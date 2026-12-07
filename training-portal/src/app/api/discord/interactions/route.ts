@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTestResultsForUser } from "@/lib/db";
 import { mapRoleIdsToNames } from "@/lib/auth/discord";
-import { trainingProgression } from "@/data/training";
+import type { RoleTier } from "@/data/training";
+import { getMergedCatalog } from "@/lib/cms/store";
+import { getTierStatus } from "@/lib/progress";
 
 async function verifySignature(
   request: NextRequest,
@@ -64,15 +66,20 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Build tier status
-    const tierLines = trainingProgression.map((tier) => {
-      const hasRoles = tier.requiredRoles.every((r) => roleNames.includes(r));
-      if (!hasRoles) return `🔒 ${tier.title}`;
+    // The progression is the cards of the «Основы» tab.
+    let tiers: RoleTier[] = [];
+    try {
+      const catalog = await getMergedCatalog({ includeDrafts: false });
+      tiers = (catalog.tabs.find((t) => t.id === "basics") ?? catalog.tabs[0])?.tiers ?? [];
+    } catch (e) {
+      console.error("Failed to load catalog for /training:", e);
+    }
 
-      if (tier.manuals.length === 0) return `🔓 ${tier.title}`;
-
-      const allPassed = tier.manuals.every((m) => testResults[m.id]?.passed);
-      return allPassed ? `✅ ${tier.title}` : `📖 ${tier.title}`;
+    const tierLines = tiers.map((tier) => {
+      const status = getTierStatus(tier, roleNames, testResults);
+      if (status === "locked") return `🔒 ${tier.title}`;
+      if (status === "completed") return `✅ ${tier.title}`;
+      return tier.manuals.some((m) => m.testId) ? `📖 ${tier.title}` : `🔓 ${tier.title}`;
     });
 
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL ?? "https://ts-training-portal.vercel.app";

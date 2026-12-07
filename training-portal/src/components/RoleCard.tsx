@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import type { RoleTier } from "@/data/training";
+import { resultKey, type TierStatus } from "@/lib/progress";
 
 /* ── Icons ───────────────────────────────────────────────────────────── */
 
@@ -239,7 +240,6 @@ function ManualRow({
 
 /* ── RoleCard ────────────────────────────────────────────────────────── */
 
-type TierStatus = "locked" | "available" | "completed";
 
 export default function RoleCard({
   tier,
@@ -345,8 +345,8 @@ export default function RoleCard({
         {tier.manuals.length > 0 && (
           <div className="flex flex-col gap-2 px-2 pb-2">
             {tier.manuals.map((manual, idx) => {
-              const hasTest = Boolean(manual.testId ?? manual.testHref);
-              const result = manualResults[manual.id] ?? { passed: false };
+              const hasTest = Boolean(manual.testId);
+              const result = manualResults[resultKey(manual)] ?? { passed: false };
               return (
                 <ManualRow
                   key={manual.id}

@@ -1,7 +1,6 @@
 import { getAdminActor } from "@/lib/auth/admin";
 import {
   getCmsStore,
-  getCoreTierMetas,
   listAvailableAnimations,
 } from "@/lib/cms/store";
 import AdminForbidden from "@/components/admin/AdminForbidden";
@@ -21,16 +20,17 @@ export default async function NewManualPage({
 
   const query = await searchParams;
   const store = getCmsStore();
-  const [customTiers, animations] = await Promise.all([
-    store.listCustomTiers(),
+  const [tabs, tiers, animations] = await Promise.all([
+    store.listTabs(),
+    store.listTiers(),
     listAvailableAnimations(),
   ]);
 
   return (
     <ManualEditor
       mode="create"
-      initialCustomTiers={customTiers}
-      coreTiers={getCoreTierMetas()}
+      tabs={tabs}
+      tiers={tiers}
       animations={animations}
       defaultTierId={query.tierId ?? null}
       defaultPlacement={query.placement === "unlisted" ? "unlisted" : "tier"}

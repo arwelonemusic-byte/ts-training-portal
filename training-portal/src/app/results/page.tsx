@@ -4,7 +4,6 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import confetti from "canvas-confetti";
-import { testRegistry } from "@/data/tests";
 
 interface ResultDetail {
   questionText: string;
@@ -12,64 +11,42 @@ interface ResultDetail {
   isCorrect: boolean;
 }
 
-function useResults() {
+interface ResultData {
+  title: string;
+  manualId: string | null;
+  score: number;
+  total: number;
+  passed: boolean;
+  details: ResultDetail[];
+}
+
+/** The graded result the test page stored just before coming here. */
+function useResults(): ResultData | null {
   const searchParams = useSearchParams();
-  const testId = searchParams.get("test") ?? "rifleman";
-  const isServerGraded = searchParams.get("server") === "1";
+  const testId = searchParams.get("test");
+  const stored = typeof window !== "undefined" ? sessionStorage.getItem("lastTestResult") : null;
+  if (!testId || !stored) return null;
 
-  const config = testRegistry[testId];
-
-  if (!config) return null;
-
-  // Server-graded mode: read from sessionStorage
-  if (isServerGraded) {
-    const stored = typeof window !== "undefined" ? sessionStorage.getItem("lastTestResult") : null;
-    if (stored) {
-      const result = JSON.parse(stored);
-      if (result.testId === testId) {
-        const details: ResultDetail[] = (result.details ?? []).map((d: { question: string; selectedText: string; isCorrect: boolean }) => ({
+  try {
+    const result = JSON.parse(stored);
+    if (result.testId !== testId) return null;
+    return {
+      title: String(result.title ?? testId),
+      manualId: typeof result.manualSlug === "string" ? result.manualSlug : null,
+      score: Number(result.score),
+      total: Number(result.total),
+      passed: Boolean(result.passed),
+      details: (result.details ?? []).map(
+        (d: { question: string; selectedText: string; isCorrect: boolean }) => ({
           questionText: d.question,
           selectedText: d.selectedText,
           isCorrect: d.isCorrect,
-        }));
-        return {
-          testId,
-          title: config.title,
-          manualId: config.manualId,
-          score: result.score as number,
-          total: result.total as number,
-          passed: result.passed as boolean,
-          details,
-        };
-      }
-    }
-  }
-
-  // Mock/fallback mode: client-side grading from URL params
-  const raw = searchParams.get("a") ?? "";
-  const userAnswers = raw.split(",");
-  const { questions, passThreshold } = config;
-
-  const details: ResultDetail[] = questions.map((q, i) => {
-    const selectedKey = userAnswers[i] ?? "";
-    return {
-      questionText: q.question,
-      selectedText: q.options.find((o) => o.key === selectedKey)?.text ?? "—",
-      isCorrect: selectedKey === q.correctKey,
+        }),
+      ),
     };
-  });
-
-  const score = details.filter((d) => d.isCorrect).length;
-
-  return {
-    testId,
-    title: config.title,
-    manualId: config.manualId,
-    score,
-    total: questions.length,
-    passed: score >= passThreshold,
-    details,
-  };
+  } catch {
+    return null;
+  }
 }
 
 function ResultsContent() {
@@ -79,8 +56,11 @@ function ResultsContent() {
     return (
       <div className="mx-auto max-w-2xl px-6 py-10 text-center">
         <h1 className="mb-4 text-2xl font-bold text-text-primary">
-          Тест не найден
+          Результат не найден
         </h1>
+        <p className="mb-4 text-text-secondary">
+          Результаты показываются сразу после прохождения теста.
+        </p>
         <Link href="/" className="text-accent-red hover:underline">
           Вернуться на главную
         </Link>
@@ -88,6 +68,10 @@ function ResultsContent() {
     );
   }
 
+  return <ResultsView data={data} />;
+}
+
+function ResultsView({ data }: { data: ResultData }) {
   const { title, manualId, score, total, passed, details } = data;
   const [displayScore, setDisplayScore] = useState(0);
 

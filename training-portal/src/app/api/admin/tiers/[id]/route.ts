@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin";
 import { getCmsStore } from "@/lib/cms/store";
+import { parseTierSettings } from "@/lib/cms/structure";
 
 export const dynamic = "force-dynamic";
 
+/** Updates a card's settings, roles included. Takes effect immediately. */
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -13,44 +15,19 @@ export async function PUT(
 
   const { id } = await params;
   const store = getCmsStore();
-  const existing = await store.getCustomTier(id);
-  if (!existing) {
+  const parsed = await parseTierSettings(store, await request.json().catch(() => null));
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
+  }
+
+  const tier = await store.updateTier(id, parsed.settings);
+  if (!tier) {
     return NextResponse.json({ error: "Карточка не найдена" }, { status: 404 });
   }
-
-  const body = (await request.json().catch(() => null)) as {
-    title?: string;
-    description?: string;
-    requiredRoles?: string[];
-    sortOrder?: number;
-  } | null;
-
-  if (!body) {
-    return NextResponse.json({ error: "Некорректный JSON" }, { status: 400 });
-  }
-
-  const title = (body.title ?? "").trim();
-  if (!title) {
-    return NextResponse.json(
-      { error: "Укажите название карточки" },
-      { status: 400 },
-    );
-  }
-
-  const tier = await store.updateCustomTier(id, {
-    title,
-    description: (body.description ?? "").trim(),
-    requiredRoles: Array.isArray(body.requiredRoles)
-      ? body.requiredRoles.filter((r): r is string => typeof r === "string")
-      : existing.requiredRoles,
-    sortOrder: Number.isFinite(body.sortOrder)
-      ? Number(body.sortOrder)
-      : existing.sortOrder,
-  });
-
   return NextResponse.json({ tier });
 }
 
+/** Deletes an empty card. A card with articles must be emptied first. */
 export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -60,10 +37,15 @@ export async function DELETE(
 
   const { id } = await params;
   const store = getCmsStore();
-  const ok = await store.deleteCustomTier(id);
-  if (!ok) {
+  if (!(await store.getTier(id))) {
     return NextResponse.json({ error: "Карточка не найдена" }, { status: 404 });
   }
-
+  const ok = await store.deleteTier(id);
+  if (!ok) {
+    return NextResponse.json(
+      { error: "В карточке есть статьи. Перенесите или удалите их, затем удалите карточку." },
+      { status: 409 },
+    );
+  }
   return NextResponse.json({ ok: true });
 }

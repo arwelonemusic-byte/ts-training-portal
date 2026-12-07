@@ -1,5 +1,6 @@
 import { getAdminActor } from "@/lib/auth/admin";
-import { getCmsStore, getCoreTierMetas } from "@/lib/cms/store";
+import { getCmsStore } from "@/lib/cms/store";
+import { listRoleChoices } from "@/lib/cms/structure";
 import AdminDashboard from "@/components/admin/AdminDashboard";
 import AdminForbidden from "@/components/admin/AdminForbidden";
 
@@ -12,16 +13,19 @@ export default async function AdminPage() {
   }
 
   const store = getCmsStore();
-  const [manuals, customTiers] = await Promise.all([
+  const [manuals, tabs, tiers, roleChoices] = await Promise.all([
     store.listManuals(),
-    store.listCustomTiers(),
+    store.listTabs(),
+    store.listTiers(),
+    listRoleChoices(store),
   ]);
 
   return (
     <AdminDashboard
       initialManuals={manuals}
-      initialCustomTiers={customTiers}
-      coreTiers={getCoreTierMetas()}
+      initialTabs={tabs}
+      initialTiers={tiers}
+      roleChoices={roleChoices}
     />
   );
 }

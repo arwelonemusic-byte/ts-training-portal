@@ -2,21 +2,43 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   buildInitialSeed,
-  type CmsCustomTier,
+  buildSeedTabs,
+  buildSeedTiers,
+  seedTestFor,
   type CmsManual,
   type CmsManualRevision,
   type CmsStore,
+  type CmsTab,
+  type CmsTier,
   type CreateManualInput,
   type SaveManualInput,
   type SaveManualResult,
-  type UpsertTierInput,
 } from "./types";
 
 interface FileDbShape {
   nextRevisionId: number;
   manuals: CmsManual[];
   revisions: CmsManualRevision[];
-  customTiers: CmsCustomTier[];
+  tabs: CmsTab[];
+  tiers: CmsTier[];
+}
+
+/** Shape of files written by earlier versions; most fields may be missing. */
+interface LegacyFileDb {
+  nextRevisionId?: number;
+  manuals?: (Partial<CmsManual> & { slug: string })[];
+  revisions?: CmsManualRevision[];
+  tabs?: CmsTab[];
+  tiers?: CmsTier[];
+  customTiers?: {
+    id: string;
+    title: string;
+    description: string;
+    requiredRoles: string[];
+    sortOrder: number;
+    createdAt: string;
+    updatedAt: string;
+  }[];
 }
 
 const DATA_DIR = path.join(/* turbopackIgnore: true */ process.cwd(), ".data");
@@ -30,32 +52,85 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function readDb(): Promise<FileDbShape> {
-  try {
-    const raw = await readFile(DATA_FILE, "utf8");
-    const parsed = JSON.parse(raw) as FileDbShape;
+/** Brings a file from any earlier version up to the current shape. */
+function upgrade(parsed: LegacyFileDb): FileDbShape {
+  const now = new Date().toISOString();
+
+  // Before tabs existed, the core cards lived in code and only custom
+  // «Допы» cards were stored here.
+  const tabs = parsed.tabs ?? buildSeedTabs(now);
+  const tiers = parsed.tiers ?? [
+    ...buildSeedTiers(now),
+    ...(parsed.customTiers ?? []).map((t) => ({
+      ...t,
+      tabId: "extras",
+      grantsRole: null,
+      botRoles: [],
+      requiresInGameConfirmation: false,
+    })),
+  ];
+
+  const manuals = (parsed.manuals ?? []).map((m): CmsManual => {
+    const testId = m.testId ?? null;
+    // `test` is undefined only in files from before tests were stored here;
+    // a removed test is null and stays removed.
+    const test = m.test === undefined ? seedTestFor(testId) : m.test;
+    const draft = m.draft
+      ? {
+          title: m.draft.title,
+          markdown: m.draft.markdown,
+          placement: m.draft.placement,
+          tierId: m.draft.tierId,
+          test: m.draft.test === undefined ? test : m.draft.test,
+          savedAt: m.draft.savedAt,
+          savedBy: m.draft.savedBy,
+        }
+      : null;
     return {
-      nextRevisionId: parsed.nextRevisionId ?? 1,
-      // Files written before drafts and versions existed lack these fields.
-      manuals: (parsed.manuals ?? []).map((m) => ({
-        ...m,
-        version: m.version ?? 1,
-        draft: m.draft ?? null,
-      })),
-      revisions: parsed.revisions ?? [],
-      customTiers: parsed.customTiers ?? [],
+      slug: m.slug,
+      title: m.title ?? m.slug,
+      markdown: m.markdown ?? "",
+      status: m.status ?? "draft",
+      placement: m.placement ?? "unlisted",
+      tierId: m.tierId ?? null,
+      sortOrder: m.sortOrder ?? 100,
+      testId,
+      test,
+      isCore: m.isCore ?? false,
+      createdAt: m.createdAt ?? now,
+      updatedAt: m.updatedAt ?? now,
+      updatedBy: m.updatedBy ?? null,
+      version: m.version ?? 1,
+      draft,
     };
+  });
+
+  return {
+    nextRevisionId: parsed.nextRevisionId ?? 1,
+    manuals,
+    revisions: parsed.revisions ?? [],
+    tabs,
+    tiers,
+  };
+}
+
+async function readDb(): Promise<FileDbShape> {
+  let raw: string;
+  try {
+    raw = await readFile(DATA_FILE, "utf8");
   } catch {
     const seed = buildInitialSeed();
     const initial: FileDbShape = {
       nextRevisionId: seed.revisions.length + 1,
       manuals: seed.manuals,
       revisions: seed.revisions,
-      customTiers: seed.customTiers,
+      tabs: seed.tabs,
+      tiers: seed.tiers,
     };
     await writeDb(initial);
     return initial;
   }
+  return upgrade(JSON.parse(raw) as LegacyFileDb);
 }
 
 async function writeDb(data: FileDbShape): Promise<void> {
@@ -63,12 +138,13 @@ async function writeDb(data: FileDbShape): Promise<void> {
   await writeFile(DATA_FILE, JSON.stringify(data, null, 2), "utf8");
 }
 
+const bySortOrder = <T extends { sortOrder: number; createdAt: string }>(a: T, b: T) =>
+  a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt);
+
 export const fileCmsStore: CmsStore = {
   async listManuals() {
     const db = await readDb();
-    return [...db.manuals].sort(
-      (a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt),
-    );
+    return [...db.manuals].sort(bySortOrder);
   },
 
   async getManual(slug: string) {
@@ -91,7 +167,8 @@ export const fileCmsStore: CmsStore = {
         placement: input.placement,
         tierId: input.tierId,
         sortOrder: input.sortOrder,
-        testId: null,
+        testId: input.test ? input.slug : null,
+        test: input.test,
         isCore: false,
         createdAt: now,
         updatedAt: now,
@@ -125,11 +202,15 @@ export const fileCmsStore: CmsStore = {
       }
 
       const now = new Date().toISOString();
+      const c = input.content;
       const updated: CmsManual =
         input.target === "live"
           ? {
               ...existing,
-              ...input.content,
+              ...c,
+              testId: c.test ? (existing.testId ?? slug) : null,
+              sortOrder:
+                c.tierId !== existing.tierId ? input.sortOrderIfMoved : existing.sortOrder,
               status: input.status,
               draft: null,
               version: existing.version + 1,
@@ -138,7 +219,7 @@ export const fileCmsStore: CmsStore = {
             }
           : {
               ...existing,
-              draft: { ...input.content, savedAt: now, savedBy: input.updatedBy },
+              draft: { ...c, savedAt: now, savedBy: input.updatedBy },
               version: existing.version + 1,
               updatedAt: now,
               updatedBy: input.updatedBy,
@@ -147,8 +228,8 @@ export const fileCmsStore: CmsStore = {
       db.revisions.push({
         id: db.nextRevisionId++,
         manualSlug: slug,
-        title: input.content.title,
-        markdown: input.content.markdown,
+        title: c.title,
+        markdown: c.markdown,
         savedAt: now,
         savedBy: input.updatedBy,
       });
@@ -193,6 +274,19 @@ export const fileCmsStore: CmsStore = {
     });
   },
 
+  async reorderManuals(tierId: string, slugs: string[]) {
+    await withLock(async () => {
+      const db = await readDb();
+      slugs.forEach((slug, index) => {
+        const m = db.manuals.find(
+          (x) => x.slug === slug && x.placement === "tier" && x.tierId === tierId,
+        );
+        if (m) m.sortOrder = (index + 1) * 10;
+      });
+      await writeDb(db);
+    });
+  },
+
   async listRevisions(slug: string) {
     const db = await readDb();
     return db.revisions
@@ -215,81 +309,129 @@ export const fileCmsStore: CmsStore = {
     );
   },
 
-  async listCustomTiers() {
+  async listTabs() {
     const db = await readDb();
-    return [...db.customTiers].sort(
-      (a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt),
-    );
+    return [...db.tabs].sort(bySortOrder);
   },
 
-  async getCustomTier(id: string) {
-    const db = await readDb();
-    return db.customTiers.find((t) => t.id === id) ?? null;
-  },
-
-  async createCustomTier(input: UpsertTierInput & { id: string }) {
+  async createTab(input) {
     return withLock(async () => {
       const db = await readDb();
-      if (db.customTiers.some((t) => t.id === input.id)) {
+      if (db.tabs.some((t) => t.id === input.id)) {
+        throw new Error(`Tab "${input.id}" already exists`);
+      }
+      const now = new Date().toISOString();
+      const tab: CmsTab = { ...input, createdAt: now, updatedAt: now };
+      db.tabs.push(tab);
+      await writeDb(db);
+      return tab;
+    });
+  },
+
+  async renameTab(id, title) {
+    return withLock(async () => {
+      const db = await readDb();
+      const tab = db.tabs.find((t) => t.id === id);
+      if (!tab) return null;
+      tab.title = title;
+      tab.updatedAt = new Date().toISOString();
+      await writeDb(db);
+      return tab;
+    });
+  },
+
+  async deleteTab(id) {
+    return withLock(async () => {
+      const db = await readDb();
+      if (!db.tabs.some((t) => t.id === id)) return false;
+      if (db.tiers.some((t) => t.tabId === id)) return false;
+      db.tabs = db.tabs.filter((t) => t.id !== id);
+      await writeDb(db);
+      return true;
+    });
+  },
+
+  async reorderTabs(ids) {
+    await withLock(async () => {
+      const db = await readDb();
+      ids.forEach((id, index) => {
+        const tab = db.tabs.find((t) => t.id === id);
+        if (tab) tab.sortOrder = (index + 1) * 10;
+      });
+      await writeDb(db);
+    });
+  },
+
+  async listTiers() {
+    const db = await readDb();
+    return [...db.tiers].sort(bySortOrder);
+  },
+
+  async getTier(id) {
+    const db = await readDb();
+    return db.tiers.find((t) => t.id === id) ?? null;
+  },
+
+  async createTier(input) {
+    return withLock(async () => {
+      const db = await readDb();
+      if (db.tiers.some((t) => t.id === input.id)) {
         throw new Error(`Tier "${input.id}" already exists`);
       }
       const now = new Date().toISOString();
-      const tier: CmsCustomTier = {
-        id: input.id,
-        title: input.title,
-        description: input.description,
-        requiredRoles: input.requiredRoles,
-        sortOrder: input.sortOrder,
-        createdAt: now,
-        updatedAt: now,
-      };
-      db.customTiers.push(tier);
+      const tier: CmsTier = { ...input, createdAt: now, updatedAt: now };
+      db.tiers.push(tier);
       await writeDb(db);
       return tier;
     });
   },
 
-  async updateCustomTier(id: string, input: UpsertTierInput) {
+  async updateTier(id, input) {
     return withLock(async () => {
       const db = await readDb();
-      const idx = db.customTiers.findIndex((t) => t.id === id);
+      const idx = db.tiers.findIndex((t) => t.id === id);
       if (idx === -1) return null;
-      const now = new Date().toISOString();
-      const updated: CmsCustomTier = {
-        ...db.customTiers[idx],
-        title: input.title,
-        description: input.description,
-        requiredRoles: input.requiredRoles,
-        sortOrder: input.sortOrder,
-        updatedAt: now,
+      const existing = db.tiers[idx];
+      // Moving to another tab puts the card at the end of it.
+      const sortOrder =
+        input.tabId === existing.tabId
+          ? existing.sortOrder
+          : Math.max(
+              0,
+              ...db.tiers.filter((t) => t.tabId === input.tabId).map((t) => t.sortOrder),
+            ) + 10;
+      const updated: CmsTier = {
+        ...existing,
+        ...input,
+        sortOrder,
+        updatedAt: new Date().toISOString(),
       };
-      db.customTiers[idx] = updated;
+      db.tiers[idx] = updated;
       await writeDb(db);
       return updated;
     });
   },
 
-  async deleteCustomTier(id: string) {
+  async deleteTier(id) {
     return withLock(async () => {
       const db = await readDb();
-      const exists = db.customTiers.some((t) => t.id === id);
-      if (!exists) return false;
-      db.customTiers = db.customTiers.filter((t) => t.id !== id);
-      const now = new Date().toISOString();
-      db.manuals = db.manuals.map((m) =>
-        m.tierId === id
-          ? {
-              ...m,
-              placement: "unlisted",
-              tierId: null,
-              draft: m.draft ? { ...m.draft, placement: "unlisted", tierId: null } : null,
-              version: m.version + 1,
-              updatedAt: now,
-            }
-          : m,
-      );
+      if (!db.tiers.some((t) => t.id === id)) return false;
+      const inUse = db.manuals.some((m) => m.tierId === id || m.draft?.tierId === id);
+      if (inUse) return false;
+      db.tiers = db.tiers.filter((t) => t.id !== id);
       await writeDb(db);
       return true;
+    });
+  },
+
+  async reorderTiers(tabId, ids) {
+    await withLock(async () => {
+      const db = await readDb();
+      ids.forEach((id, index) => {
+        const tier = db.tiers.find((t) => t.id === id && t.tabId === tabId);
+        if (tier) tier.sortOrder = (index + 1) * 10;
+      });
+      await writeDb(db);
     });
   },
 };

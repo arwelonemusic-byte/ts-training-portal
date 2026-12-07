@@ -1,207 +1,304 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import type { CmsCustomTier, CmsManual } from "@/lib/cms/types";
-import type { CoreTierMeta } from "@/lib/cms/store";
-import { AVAILABLE_DISCORD_ROLES } from "@/lib/cms/slug";
+import { useRouter } from "next/navigation";
+import type { CmsManual, CmsTab, CmsTier, TierSettings } from "@/lib/cms/types";
+import CardSettingsDialog from "./CardSettingsDialog";
+import { DragHandle, SortableItem, SortableList } from "./Sortable";
+
+const UNLISTED = "__unlisted__";
+const TAB_STORAGE_KEY = "admin:active-tab";
 
 interface AdminDashboardProps {
   initialManuals: CmsManual[];
-  initialCustomTiers: CmsCustomTier[];
-  coreTiers: CoreTierMeta[];
+  initialTabs: CmsTab[];
+  initialTiers: CmsTier[];
+  roleChoices: string[];
 }
 
-function formatMskDate(iso: string): string {
+const relativeFormat = new Intl.RelativeTimeFormat("ru", { numeric: "auto" });
+
+/** «5 минут назад», «вчера», «3 дня назад»; full date after a month. */
+function formatWhen(iso: string): string {
+  const diffSec = (new Date(iso).getTime() - Date.now()) / 1000;
+  const abs = Math.abs(diffSec);
+  if (abs < 60) return "только что";
+  if (abs < 3600) return relativeFormat.format(Math.round(diffSec / 60), "minute");
+  if (abs < 86400) return relativeFormat.format(Math.round(diffSec / 3600), "hour");
+  if (abs < 86400 * 30) return relativeFormat.format(Math.round(diffSec / 86400), "day");
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).format(new Date(iso));
+}
+
+function pluralQuestions(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} вопрос`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${n} вопроса`;
+  return `${n} вопросов`;
+}
+
+async function send(url: string, method: string, body?: unknown): Promise<string | null> {
   try {
-    return new Intl.DateTimeFormat("ru-RU", {
-      timeZone: "Europe/Moscow",
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(new Date(iso));
+    const res = await fetch(url, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (res.ok) return null;
+    const data = await res.json().catch(() => ({}));
+    return data.error ?? "Не удалось сохранить изменения";
   } catch {
-    return iso;
+    return "Ошибка сети — изменения не сохранены";
   }
 }
 
 export default function AdminDashboard({
   initialManuals,
-  initialCustomTiers,
-  coreTiers,
+  initialTabs,
+  initialTiers,
+  roleChoices,
 }: AdminDashboardProps) {
-  const [manuals, setManuals] = useState<CmsManual[]>(initialManuals);
-  const [customTiers, setCustomTiers] = useState<CmsCustomTier[]>(initialCustomTiers);
+  const router = useRouter();
+  const [manuals, setManuals] = useState(initialManuals);
+  const [tabs, setTabs] = useState(initialTabs);
+  const [tiers, setTiers] = useState(initialTiers);
+  const [activeTabId, setActiveTabId] = useState(initialTabs[0]?.id ?? UNLISTED);
   const [error, setError] = useState<string | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<{ tier: CmsTier | null } | null>(null);
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
+  const tabMenuRef = useRef<HTMLDivElement>(null);
 
-  // New / edit custom tier modal state
-  const [tierFormOpen, setTierFormOpen] = useState(false);
-  const [editingTierId, setEditingTierId] = useState<string | null>(null);
-  const [tierTitle, setTierTitle] = useState("");
-  const [tierDescription, setTierDescription] = useState("");
-  const [tierRoles, setTierRoles] = useState<string[]>([]);
-  const [tierSortOrder, setTierSortOrder] = useState(100);
+  // Come back to the tab you were on after editing an article.
+  useEffect(() => {
+    const saved = sessionStorage.getItem(TAB_STORAGE_KEY);
+    if (saved && (saved === UNLISTED || initialTabs.some((t) => t.id === saved))) {
+      setActiveTabId(saved);
+    }
+  }, [initialTabs]);
 
-  function openNewTierForm() {
-    setEditingTierId(null);
-    setTierTitle("");
-    setTierDescription("");
-    setTierRoles([]);
-    setTierSortOrder(100 + customTiers.length * 10);
-    setTierFormOpen(true);
-    setError(null);
+  function selectTab(id: string) {
+    setActiveTabId(id);
+    setTabMenuOpen(false);
+    sessionStorage.setItem(TAB_STORAGE_KEY, id);
   }
 
-  function openEditTierForm(tier: CmsCustomTier) {
-    setEditingTierId(tier.id);
-    setTierTitle(tier.title);
-    setTierDescription(tier.description);
-    setTierRoles(tier.requiredRoles);
-    setTierSortOrder(tier.sortOrder);
-    setTierFormOpen(true);
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), 3500);
+    return () => clearTimeout(id);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!tabMenuOpen) return;
+    function onDown(e: MouseEvent) {
+      if (tabMenuRef.current && !tabMenuRef.current.contains(e.target as Node)) {
+        setTabMenuOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setTabMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [tabMenuOpen]);
+
+  /** Runs a structure change; on failure shows the error and calls `rollback`. */
+  async function apply(request: Promise<string | null>, rollback?: () => void) {
     setError(null);
+    const err = await request;
+    if (err) {
+      rollback?.();
+      setError(err);
+      return false;
+    }
+    router.refresh();
+    return true;
   }
 
-  function toggleRole(role: string) {
-    setTierRoles((prev) =>
-      prev.includes(role) ? prev.filter((r) => r !== role) : [...prev, role],
+  const activeTab = tabs.find((t) => t.id === activeTabId);
+  const tabTiers = tiers.filter((t) => t.tabId === activeTabId);
+  const unlisted = manuals.filter((m) => m.placement === "unlisted" || !m.tierId);
+  const manualsIn = (tierId: string) =>
+    manuals
+      .filter((m) => m.placement === "tier" && m.tierId === tierId)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+  const articleCountIn = (tierId: string) =>
+    manuals.filter((m) => m.tierId === tierId || m.draft?.tierId === tierId).length;
+
+  // ── Tabs ────────────────────────────────────────────────────────────
+
+  async function addTab() {
+    const title = prompt("Название новой вкладки:")?.trim();
+    if (!title) return;
+    setError(null);
+    try {
+      const res = await fetch("/api/admin/tabs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Не удалось создать вкладку");
+        return;
+      }
+      setTabs((prev) => [...prev, data.tab]);
+      selectTab(data.tab.id);
+      setNotice("Вкладка создана. Игроки увидят её, когда в ней появится карточка со статьёй.");
+      router.refresh();
+    } catch {
+      setError("Ошибка сети — вкладка не создана");
+    }
+  }
+
+  async function renameTab(tab: CmsTab) {
+    setTabMenuOpen(false);
+    const title = prompt("Новое название вкладки:", tab.title)?.trim();
+    if (!title || title === tab.title) return;
+    const before = tabs;
+    setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, title } : t)));
+    await apply(send(`/api/admin/tabs/${encodeURIComponent(tab.id)}`, "PUT", { title }), () =>
+      setTabs(before),
     );
   }
 
-  async function saveTier(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setBusyKey("tier-form");
-    try {
-      const url = editingTierId
-        ? `/api/admin/tiers/${encodeURIComponent(editingTierId)}`
-        : "/api/admin/tiers";
-      const method = editingTierId ? "PUT" : "POST";
-      const res = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: tierTitle,
-          description: tierDescription,
-          requiredRoles: tierRoles,
-          sortOrder: tierSortOrder,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Не удалось сохранить карточку");
-        return;
-      }
-      if (editingTierId) {
-        setCustomTiers((prev) =>
-          prev.map((t) => (t.id === editingTierId ? data.tier : t)),
-        );
-      } else {
-        setCustomTiers((prev) => [...prev, data.tier]);
-      }
-      setTierFormOpen(false);
-    } catch {
-      setError("Ошибка сети при сохранении карточки");
-    } finally {
-      setBusyKey(null);
+  async function moveTab(tab: CmsTab, delta: -1 | 1) {
+    setTabMenuOpen(false);
+    const index = tabs.findIndex((t) => t.id === tab.id);
+    const target = index + delta;
+    if (target < 0 || target >= tabs.length) return;
+    const before = tabs;
+    const next = [...tabs];
+    [next[index], next[target]] = [next[target], next[index]];
+    setTabs(next);
+    await apply(send("/api/admin/tabs/order", "PUT", { ids: next.map((t) => t.id) }), () =>
+      setTabs(before),
+    );
+  }
+
+  async function deleteTab(tab: CmsTab) {
+    setTabMenuOpen(false);
+    if (!confirm(`Удалить вкладку «${tab.title}»?`)) return;
+    const ok = await apply(send(`/api/admin/tabs/${encodeURIComponent(tab.id)}`, "DELETE"));
+    if (ok) {
+      const rest = tabs.filter((t) => t.id !== tab.id);
+      setTabs(rest);
+      selectTab(rest[0]?.id ?? UNLISTED);
+      setNotice("Вкладка удалена");
     }
   }
 
-  async function deleteTier(tier: CmsCustomTier) {
-    if (
-      !confirm(
-        `Удалить карточку «${tier.title}»? Статьи внутри неё останутся доступны по прямой ссылке (вне разделов).`,
-      )
-    ) {
-      return;
-    }
-    setError(null);
-    setBusyKey(`del-tier-${tier.id}`);
-    try {
-      const res = await fetch(`/api/admin/tiers/${encodeURIComponent(tier.id)}`, {
-        method: "DELETE",
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Не удалось удалить карточку");
-        return;
-      }
-      setCustomTiers((prev) => prev.filter((t) => t.id !== tier.id));
-      setManuals((prev) =>
-        prev.map((m) =>
-          m.tierId === tier.id ? { ...m, placement: "unlisted", tierId: null } : m,
-        ),
-      );
-    } catch {
-      setError("Ошибка сети при удалении карточки");
-    } finally {
-      setBusyKey(null);
-    }
+  // ── Cards ───────────────────────────────────────────────────────────
+
+  async function reorderCards(ids: string[]) {
+    const before = tiers;
+    const order = new Map(ids.map((id, i) => [id, (i + 1) * 10]));
+    setTiers((prev) =>
+      prev
+        .map((t) => (order.has(t.id) ? { ...t, sortOrder: order.get(t.id)! } : t))
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    );
+    await apply(
+      send(`/api/admin/tabs/${encodeURIComponent(activeTabId)}/tiers/order`, "PUT", { ids }),
+      () => setTiers(before),
+    );
   }
 
-  async function deleteManual(manual: CmsManual) {
-    if (!confirm(`Удалить статью «${manual.title}»? Это действие необратимо.`)) {
-      return;
-    }
-    setError(null);
-    setBusyKey(`del-manual-${manual.slug}`);
+  async function saveCard(settings: TierSettings): Promise<string | null> {
+    const editing = dialog?.tier;
     try {
       const res = await fetch(
-        `/api/admin/manuals/${encodeURIComponent(manual.slug)}`,
-        { method: "DELETE" },
+        editing ? `/api/admin/tiers/${encodeURIComponent(editing.id)}` : "/api/admin/tiers",
+        {
+          method: editing ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(settings),
+        },
       );
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Не удалось удалить статью");
-        return;
-      }
-      setManuals((prev) => prev.filter((m) => m.slug !== manual.slug));
+      if (!res.ok) return data.error ?? "Не удалось сохранить карточку";
+      const saved = data.tier as CmsTier;
+      setTiers((prev) =>
+        (editing ? prev.map((t) => (t.id === saved.id ? saved : t)) : [...prev, saved]).sort(
+          (a, b) => a.sortOrder - b.sortOrder,
+        ),
+      );
+      setDialog(null);
+      setNotice(editing ? "Карточка сохранена" : "Карточка создана");
+      if (saved.tabId !== activeTabId) selectTab(saved.tabId);
+      router.refresh();
+      return null;
     } catch {
-      setError("Ошибка сети при удалении статьи");
-    } finally {
-      setBusyKey(null);
+      return "Ошибка сети — карточка не сохранена";
     }
   }
 
-  const basicsTiers = coreTiers.filter((t) => t.group === "basics");
-  const coreExtrasTiers = coreTiers.filter((t) => t.group === "extras");
-  const unlistedManuals = manuals.filter(
-    (m) => m.placement === "unlisted" || !m.tierId,
-  );
-
-  function manualsForTier(tierId: string): CmsManual[] {
-    return manuals
-      .filter((m) => m.placement === "tier" && m.tierId === tierId)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
+  async function deleteCard(): Promise<string | null> {
+    const tier = dialog?.tier;
+    if (!tier) return null;
+    const err = await send(`/api/admin/tiers/${encodeURIComponent(tier.id)}`, "DELETE");
+    if (err) return err;
+    setTiers((prev) => prev.filter((t) => t.id !== tier.id));
+    setDialog(null);
+    setNotice("Карточка удалена");
+    router.refresh();
+    return null;
   }
 
-  function renderManualRow(m: CmsManual) {
-    return (
-      <div
-        key={m.slug}
-        className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-bg-elevated px-4 py-3 transition-colors hover:border-border-military sm:flex-row sm:items-center sm:justify-between"
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href={`/admin/manuals/${m.slug}`}
-              className="truncate text-base font-semibold text-text-primary hover:text-accent-red"
-              style={{ fontFamily: "var(--font-roboto-slab), serif" }}
-            >
-              {m.title}
-            </Link>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                m.status === "published"
-                  ? "bg-success/15 text-[#76e176]"
-                  : "bg-accent-amber/15 text-accent-amber"
-              }`}
-            >
-              {m.status === "published" ? "Опубликовано" : "Черновик"}
+  // ── Articles ────────────────────────────────────────────────────────
+
+  async function reorderArticles(tierId: string, slugs: string[]) {
+    const before = manuals;
+    const order = new Map(slugs.map((slug, i) => [slug, (i + 1) * 10]));
+    setManuals((prev) =>
+      prev.map((m) =>
+        order.has(m.slug) && m.tierId === tierId ? { ...m, sortOrder: order.get(m.slug)! } : m,
+      ),
+    );
+    await apply(
+      send(`/api/admin/tiers/${encodeURIComponent(tierId)}/manuals/order`, "PUT", { ids: slugs }),
+      () => setManuals(before),
+    );
+  }
+
+  function renderArticle(m: CmsManual, sortable: boolean) {
+    const test = m.draft ? m.draft.test : m.test;
+    const row = (
+      <div className="flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-elevated py-2 pl-1.5 pr-3 transition-colors hover:border-border-military">
+        {sortable ? (
+          <DragHandle label={`Переместить статью «${m.title}»`} />
+        ) : (
+          <span className="w-2" />
+        )}
+        <Link
+          href={`/admin/manuals/${m.slug}`}
+          className="group min-w-0 flex-1 py-1"
+          title="Открыть в редакторе"
+        >
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-[15px] font-semibold text-text-primary group-hover:text-accent-red">
+              {m.draft?.title ?? m.title}
             </span>
+            {m.status === "published" ? (
+              <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-[#76e176]">
+                Опубликовано
+              </span>
+            ) : (
+              <span className="rounded-full bg-accent-amber/15 px-2 py-0.5 text-[11px] font-semibold text-accent-amber">
+                Черновик
+              </span>
+            )}
             {m.status === "published" && m.draft && (
               <span
                 className="rounded-full border border-accent-amber/50 px-2 py-0.5 text-[11px] font-semibold text-accent-amber"
@@ -210,53 +307,116 @@ export default function AdminDashboard({
                 Есть неопубликованные изменения
               </span>
             )}
-            {m.testId && (
-              <span className="rounded-full border border-border-military px-2 py-0.5 text-[11px] text-text-secondary">
-                Тест: {m.testId}
-              </span>
-            )}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-text-muted">
-            <span className="font-mono">/manual/{m.slug}</span>
-            <span>·</span>
-            <span>Порядок: {m.sortOrder}</span>
-            <span>·</span>
-            <span>Обновлено: {formatMskDate(m.updatedAt)}</span>
-            {m.updatedBy && <span>({m.updatedBy})</span>}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <Link
-            href={`/manual/${m.slug}`}
-            target="_blank"
-            className="rounded-lg border border-border-military bg-bg-card px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:text-text-primary"
-          >
-            Открыть
-          </Link>
-          <Link
-            href={`/admin/manuals/${m.slug}`}
-            className="rounded-lg bg-accent-red px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent-red-dark"
-          >
-            Редактировать
-          </Link>
-          {!m.isCore && (
-            <button
-              onClick={() => deleteManual(m)}
-              disabled={busyKey === `del-manual-${m.slug}`}
-              className="rounded-lg border border-failure/40 px-2.5 py-1.5 text-xs font-medium text-[#e06c60] transition-colors hover:bg-failure/15 disabled:opacity-50"
-            >
-              Удалить
-            </button>
-          )}
-        </div>
+          </span>
+          <span className="mt-0.5 block text-xs text-text-muted">
+            {test ? `Тест · ${pluralQuestions(test.questions.length)}` : "Без теста"}
+            {" · "}
+            изменено {formatWhen(m.updatedAt)}
+            {m.updatedBy && m.updatedBy !== "system-seed" ? `, ${m.updatedBy}` : ""}
+          </span>
+        </Link>
+        <Link
+          href={`/manual/${m.slug}`}
+          target="_blank"
+          title="Открыть на портале"
+          aria-label={`Открыть «${m.title}» на портале`}
+          className="shrink-0 rounded-lg px-2 py-1 text-sm text-text-muted hover:bg-bg-card-hover hover:text-text-primary"
+        >
+          ↗
+        </Link>
       </div>
+    );
+    return sortable ? (
+      <SortableItem key={m.slug} id={m.slug}>
+        {row}
+      </SortableItem>
+    ) : (
+      <div key={m.slug}>{row}</div>
     );
   }
 
+  function renderCard(tier: CmsTier) {
+    const items = manualsIn(tier.id);
+    const published = items.some((m) => m.status === "published");
+    const hidden = !published && !tier.description.trim();
+    return (
+      <SortableItem key={tier.id} id={tier.id}>
+        <section className="rounded-2xl border border-border-military bg-bg-card p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <DragHandle label={`Переместить карточку «${tier.title}»`} />
+            <div className="min-w-0 flex-1">
+              <h3
+                className="text-lg font-bold text-text-primary"
+                style={{ fontFamily: "var(--font-roboto-slab), serif" }}
+              >
+                {tier.title}
+              </h3>
+              <p className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-muted">
+                <span>
+                  {tier.requiredRoles.length > 0
+                    ? `Открыта для: ${tier.requiredRoles.join(", ")}`
+                    : "Открыта всем"}
+                </span>
+                {tier.botRoles.length > 0 && <span>Выдаёт: {tier.botRoles.join(", ")}</span>}
+                {hidden && (
+                  <span className="text-accent-amber">
+                    Скрыта от игроков: нет опубликованных статей
+                  </span>
+                )}
+              </p>
+            </div>
+            <Link
+              href={`/admin/manuals/new?tierId=${encodeURIComponent(tier.id)}`}
+              className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-accent-red hover:bg-accent-red/10"
+            >
+              + Статья
+            </Link>
+            <button
+              type="button"
+              onClick={() => setDialog({ tier })}
+              className="cursor-pointer rounded-lg border border-border-military bg-bg-elevated px-2.5 py-1.5 text-xs font-medium text-text-secondary hover:text-text-primary"
+            >
+              Настроить
+            </button>
+          </div>
+
+          <div className="mt-2 space-y-1.5 pl-8">
+            {items.length > 0 ? (
+              <SortableList
+                id={`articles-${tier.id}`}
+                items={items}
+                getId={(m) => m.slug}
+                onReorder={(slugs) => void reorderArticles(tier.id, slugs)}
+              >
+                {(m) => renderArticle(m, true)}
+              </SortableList>
+            ) : (
+              <p className="py-1 text-xs text-text-muted">
+                В карточке пока нет статей.{" "}
+                <Link
+                  href={`/admin/manuals/new?tierId=${encodeURIComponent(tier.id)}`}
+                  className="text-accent-red hover:underline"
+                >
+                  Добавить статью
+                </Link>
+              </p>
+            )}
+          </div>
+        </section>
+      </SortableItem>
+    );
+  }
+
+  const newArticleHref =
+    activeTabId === UNLISTED
+      ? "/admin/manuals/new?placement=unlisted"
+      : tabTiers[0]
+        ? `/admin/manuals/new?tierId=${encodeURIComponent(tabTiers[0].id)}`
+        : "/admin/manuals/new";
+
   return (
     <div className="mx-auto max-w-5xl px-6 py-10">
-      <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <Link
             href="/"
@@ -270,306 +430,213 @@ export default function AdminDashboard({
           >
             Управление статьями
           </h1>
-          <p className="mt-1 text-sm text-text-secondary">
-            Редактирование методичек, создание новых статей и карточек раздела «Допы».
+          <p className="mt-1 max-w-2xl text-sm text-text-secondary">
+            Вкладки, карточки и статьи — так, как их видят игроки. Порядок меняется
+            перетаскиванием за ⋮⋮. Изменения вкладок и карточек сразу видны на портале, а
+            текст статей — после публикации.
           </p>
         </div>
+        <Link
+          href={newArticleHref}
+          className="rounded-lg bg-accent-red px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-accent-red-dark"
+        >
+          + Новая статья
+        </Link>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            onClick={openNewTierForm}
-            className="cursor-pointer rounded-lg border border-border-military bg-bg-card px-4 py-2.5 text-sm font-semibold text-text-primary transition-colors hover:bg-bg-card-hover"
-          >
-            + Новая карточка «Допы»
-          </button>
-          <Link
-            href="/admin/manuals/new"
-            className="rounded-lg bg-accent-red px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-accent-red-dark"
-          >
-            + Новая статья
-          </Link>
-        </div>
+      {/* Tabs */}
+      <div className="mb-6 flex flex-wrap items-center gap-1 border-b border-border-military">
+        {tabs.map((tab) => {
+          const active = tab.id === activeTabId;
+          return (
+            <div
+              key={tab.id}
+              className="relative flex items-center"
+              ref={active ? tabMenuRef : undefined}
+            >
+              <button
+                type="button"
+                onClick={() => selectTab(tab.id)}
+                aria-current={active ? "page" : undefined}
+                className={`cursor-pointer border-b-2 px-3 pb-2.5 pt-1 text-lg font-bold transition-colors ${
+                  active
+                    ? "border-text-primary text-text-primary"
+                    : "border-transparent text-text-primary/35 hover:text-text-primary"
+                }`}
+                style={{ fontFamily: "var(--font-roboto-slab), serif" }}
+              >
+                {tab.title}
+              </button>
+              {active && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTabMenuOpen((o) => !o)}
+                    aria-label={`Действия с вкладкой «${tab.title}»`}
+                    aria-haspopup="menu"
+                    aria-expanded={tabMenuOpen}
+                    className="mb-1.5 cursor-pointer rounded px-1.5 py-0.5 text-text-muted hover:bg-bg-card-hover hover:text-text-primary"
+                  >
+                    ⋯
+                  </button>
+                  {tabMenuOpen && (
+                    <div
+                      role="menu"
+                      className="absolute left-0 top-full z-30 mt-1 w-60 rounded-xl border border-border-military bg-bg-card p-1.5 shadow-xl"
+                    >
+                      <TabMenuItem label="Переименовать" onClick={() => void renameTab(tab)} />
+                      <TabMenuItem
+                        label="← Сдвинуть левее"
+                        disabled={tabs[0]?.id === tab.id}
+                        onClick={() => void moveTab(tab, -1)}
+                      />
+                      <TabMenuItem
+                        label="Сдвинуть правее →"
+                        disabled={tabs[tabs.length - 1]?.id === tab.id}
+                        onClick={() => void moveTab(tab, 1)}
+                      />
+                      <div className="my-1 h-px bg-border-subtle" />
+                      <TabMenuItem
+                        label="Удалить вкладку"
+                        hint={
+                          tabTiers.length > 0
+                            ? "Сначала удалите или перенесите её карточки"
+                            : undefined
+                        }
+                        danger
+                        disabled={tabTiers.length > 0 || tabs.length === 1}
+                        onClick={() => void deleteTab(tab)}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => void addTab()}
+          className="mb-1.5 ml-1 cursor-pointer rounded-lg px-2.5 py-1 text-sm font-semibold text-text-muted hover:bg-bg-card-hover hover:text-text-primary"
+        >
+          + Вкладка
+        </button>
+        <button
+          type="button"
+          onClick={() => selectTab(UNLISTED)}
+          aria-current={activeTabId === UNLISTED ? "page" : undefined}
+          className={`ml-auto cursor-pointer border-b-2 px-3 pb-2.5 pt-1 text-sm font-semibold transition-colors ${
+            activeTabId === UNLISTED
+              ? "border-text-secondary text-text-secondary"
+              : "border-transparent text-text-muted hover:text-text-secondary"
+          }`}
+        >
+          Вне разделов ({unlisted.length})
+        </button>
       </div>
 
       {error && (
-        <div className="mb-6 rounded-xl border border-failure/40 bg-failure/10 px-4 py-3 text-sm text-[#f08b80]">
+        <div
+          role="alert"
+          className="mb-4 rounded-xl border border-failure/40 bg-failure/10 px-4 py-3 text-sm text-[#f08b80]"
+        >
           {error}
         </div>
       )}
 
-      {tierFormOpen && (
-        <form
-          onSubmit={saveTier}
-          className="mb-8 rounded-2xl border border-border-military bg-bg-card p-6"
-        >
-          <div className="mb-4 flex items-center justify-between">
-            <h2
-              className="text-lg font-bold text-text-primary"
-              style={{ fontFamily: "var(--font-roboto-slab), serif" }}
-            >
-              {editingTierId
-                ? "Редактировать карточку «Допы»"
-                : "Новая карточка в разделе «Допы»"}
-            </h2>
-            <button
-              type="button"
-              onClick={() => setTierFormOpen(false)}
-              className="text-xs text-text-secondary hover:text-text-primary"
-            >
-              Закрыть
-            </button>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                Название карточки
-              </label>
-              <input
-                type="text"
-                required
-                value={tierTitle}
-                onChange={(e) => setTierTitle(e.target.value)}
-                placeholder="Например: Медицина и эвакуация"
-                className="w-full rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                Порядок сортировки
-              </label>
-              <input
-                type="number"
-                value={tierSortOrder}
-                onChange={(e) => setTierSortOrder(Number(e.target.value) || 0)}
-                className="w-full rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-              />
-            </div>
-          </div>
-
-          <div className="mt-4">
-            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-              Описание
-            </label>
-            <textarea
-              rows={2}
-              value={tierDescription}
-              onChange={(e) => setTierDescription(e.target.value)}
-              placeholder="Краткое описание раздела на главной странице"
-              className="w-full rounded-lg border border-border-military bg-bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-red"
-            />
-          </div>
-
-          <div className="mt-4">
-            <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-text-secondary">
-              Требуемые роли Discord (необязательно)
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {AVAILABLE_DISCORD_ROLES.map((role) => {
-                const active = tierRoles.includes(role);
-                return (
-                  <button
-                    type="button"
-                    key={role}
-                    onClick={() => toggleRole(role)}
-                    className={`cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      active
-                        ? "border-accent-red bg-accent-red/15 text-text-primary"
-                        : "border-border-military bg-bg-primary text-text-secondary hover:text-text-primary"
-                    }`}
-                  >
-                    {role}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setTierFormOpen(false)}
-              className="rounded-lg border border-border-military px-4 py-2 text-sm text-text-secondary hover:text-text-primary"
-            >
-              Отмена
-            </button>
-            <button
-              type="submit"
-              disabled={busyKey === "tier-form"}
-              className="cursor-pointer rounded-lg bg-accent-red px-4 py-2 text-sm font-bold text-white hover:bg-accent-red-dark disabled:opacity-50"
-            >
-              {busyKey === "tier-form" ? "Сохранение..." : "Сохранить карточку"}
-            </button>
-          </div>
-        </form>
-      )}
-
-      <div className="space-y-10">
-        {/* Основы */}
-        <section>
-          <h2
-            className="mb-4 text-xl font-bold text-text-primary"
-            style={{ fontFamily: "var(--font-roboto-slab), serif" }}
-          >
-            Основы
-          </h2>
-          <div className="space-y-4">
-            {basicsTiers.map((tier) => {
-              const items = manualsForTier(tier.id);
-              return (
-                <div
-                  key={tier.id}
-                  className="rounded-2xl border border-border-military bg-bg-card p-4"
-                >
-                  <div className="mb-3 flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold uppercase tracking-wider text-text-secondary">
-                      {tier.title}
-                    </h3>
-                    <Link
-                      href={`/admin/manuals/new?tierId=${encodeURIComponent(tier.id)}`}
-                      className="text-xs font-medium text-accent-red hover:underline"
-                    >
-                      + Добавить статью
-                    </Link>
-                  </div>
-                  {items.length > 0 ? (
-                    <div className="space-y-2">{items.map(renderManualRow)}</div>
-                  ) : (
-                    <p className="text-xs text-text-muted">Нет привязанных статей</p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Допы */}
-        <section>
-          <h2
-            className="mb-4 text-xl font-bold text-text-primary"
-            style={{ fontFamily: "var(--font-roboto-slab), serif" }}
-          >
-            Допы
-          </h2>
-          <div className="space-y-4">
-            {coreExtrasTiers.map((tier) => {
-              const items = manualsForTier(tier.id);
-              return (
-                <div
-                  key={tier.id}
-                  className="rounded-2xl border border-border-military bg-bg-card p-4"
-                >
-                  <div className="mb-3 flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold uppercase tracking-wider text-text-secondary">
-                      {tier.title}
-                    </h3>
-                    <Link
-                      href={`/admin/manuals/new?tierId=${encodeURIComponent(tier.id)}`}
-                      className="text-xs font-medium text-accent-red hover:underline"
-                    >
-                      + Добавить статью
-                    </Link>
-                  </div>
-                  {items.length > 0 ? (
-                    <div className="space-y-2">{items.map(renderManualRow)}</div>
-                  ) : (
-                    <p className="text-xs text-text-muted">Нет привязанных статей</p>
-                  )}
-                </div>
-              );
-            })}
-
-            {customTiers.map((tier) => {
-              const items = manualsForTier(tier.id);
-              return (
-                <div
-                  key={tier.id}
-                  className="rounded-2xl border border-border-military bg-bg-card p-4"
-                >
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold uppercase tracking-wider text-text-primary">
-                          {tier.title}
-                        </h3>
-                        <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-muted">
-                          Пользовательская карточка
-                        </span>
-                        {tier.requiredRoles.length > 0 && (
-                          <span className="text-[11px] text-text-muted">
-                            Роли: {tier.requiredRoles.join(", ")}
-                          </span>
-                        )}
-                      </div>
-                      {tier.description && (
-                        <p className="mt-0.5 text-xs text-text-secondary">
-                          {tier.description}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <Link
-                        href={`/admin/manuals/new?tierId=${encodeURIComponent(tier.id)}`}
-                        className="text-xs font-medium text-accent-red hover:underline"
-                      >
-                        + Статья
-                      </Link>
-                      <button
-                        onClick={() => openEditTierForm(tier)}
-                        className="rounded border border-border-military px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
-                      >
-                        Настроить
-                      </button>
-                      <button
-                        onClick={() => deleteTier(tier)}
-                        disabled={busyKey === `del-tier-${tier.id}`}
-                        className="rounded border border-failure/40 px-2 py-1 text-xs text-[#e06c60] hover:bg-failure/15 disabled:opacity-50"
-                      >
-                        Удалить
-                      </button>
-                    </div>
-                  </div>
-                  {items.length > 0 ? (
-                    <div className="space-y-2">{items.map(renderManualRow)}</div>
-                  ) : (
-                    <p className="text-xs text-text-muted">
-                      В этой карточке пока нет опубликованных статей (скрыта на главной).
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* По прямой ссылке */}
-        <section>
-          <div className="mb-4 flex items-center justify-between">
-            <h2
-              className="text-xl font-bold text-text-primary"
-              style={{ fontFamily: "var(--font-roboto-slab), serif" }}
-            >
-              По прямой ссылке (вне разделов)
-            </h2>
-            <Link
-              href="/admin/manuals/new?placement=unlisted"
-              className="text-xs font-medium text-accent-red hover:underline"
-            >
-              + Добавить вне разделов
-            </Link>
-          </div>
-          <div className="rounded-2xl border border-border-military bg-bg-card p-4">
-            {unlistedManuals.length > 0 ? (
-              <div className="space-y-2">{unlistedManuals.map(renderManualRow)}</div>
+      {activeTabId === UNLISTED ? (
+        <div>
+          <p className="mb-3 text-sm text-text-secondary">
+            Эти статьи не показываются на главной — открыть их можно только по прямой
+            ссылке. Чтобы поставить статью в карточку, выберите карточку в настройках
+            статьи.
+          </p>
+          <div className="space-y-1.5">
+            {unlisted.length > 0 ? (
+              unlisted.map((m) => renderArticle(m, false))
             ) : (
-              <p className="text-xs text-text-muted">
-                Нет статей, доступных только по прямой ссылке.
-              </p>
+              <p className="text-sm text-text-muted">Таких статей нет.</p>
             )}
           </div>
-        </section>
-      </div>
+        </div>
+      ) : (
+        activeTab && (
+          <div className="space-y-3">
+            {tabTiers.length > 0 ? (
+              <SortableList
+                id={`cards-${activeTab.id}`}
+                items={tabTiers}
+                getId={(t) => t.id}
+                onReorder={(ids) => void reorderCards(ids)}
+              >
+                {(tier) => renderCard(tier)}
+              </SortableList>
+            ) : (
+              <p className="rounded-2xl border border-dashed border-border-military p-6 text-center text-sm text-text-muted">
+                Во вкладке пока нет карточек.
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => setDialog({ tier: null })}
+              className="w-full cursor-pointer rounded-2xl border border-dashed border-border-military py-3 text-sm font-semibold text-text-secondary transition-colors hover:border-text-muted hover:text-text-primary"
+            >
+              + Карточка во вкладке «{activeTab.title}»
+            </button>
+          </div>
+        )
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-success/40 bg-bg-card px-4 py-2.5 text-sm font-semibold text-[#76e176] shadow-xl"
+        >
+          {notice}
+        </div>
+      )}
+
+      {dialog && (
+        <CardSettingsDialog
+          tier={dialog.tier}
+          defaultTabId={activeTabId === UNLISTED ? (tabs[0]?.id ?? "") : activeTabId}
+          tabs={tabs}
+          roleChoices={roleChoices}
+          articleCount={dialog.tier ? articleCountIn(dialog.tier.id) : 0}
+          onSave={saveCard}
+          onDelete={deleteCard}
+          onClose={() => setDialog(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function TabMenuItem({
+  label,
+  hint,
+  danger = false,
+  disabled = false,
+  onClick,
+}: {
+  label: string;
+  hint?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      onClick={onClick}
+      className={`block w-full cursor-pointer rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-bg-card-hover disabled:cursor-not-allowed disabled:opacity-40 ${
+        danger ? "text-[#e06c60]" : "text-text-primary"
+      }`}
+    >
+      <span className="font-medium">{label}</span>
+      {hint && <span className="mt-0.5 block text-[11px] text-text-muted">{hint}</span>}
+    </button>
   );
 }

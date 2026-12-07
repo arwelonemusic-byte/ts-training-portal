@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin";
 import {
   getCmsStore,
-  getCoreTierMetas,
   listAvailableAnimations,
+  nextSortOrderInTier,
 } from "@/lib/cms/store";
+import { checkTest } from "@/lib/cms/testValidation";
 import type { CmsManual, ManualPlacement, ManualStatus } from "@/lib/cms/types";
 
 export const dynamic = "force-dynamic";
@@ -23,19 +24,14 @@ export async function GET(
     return NextResponse.json({ error: "Статья не найдена" }, { status: 404 });
   }
 
-  const [revisions, customTiers, animations] = await Promise.all([
+  const [revisions, tabs, tiers, animations] = await Promise.all([
     store.listRevisions(slug),
-    store.listCustomTiers(),
+    store.listTabs(),
+    store.listTiers(),
     listAvailableAnimations(),
   ]);
 
-  return NextResponse.json({
-    manual,
-    revisions,
-    customTiers,
-    coreTiers: getCoreTierMetas(),
-    animations,
-  });
+  return NextResponse.json({ manual, revisions, tabs, tiers, animations });
 }
 
 type SaveAction = "save" | "publish" | "unpublish" | "discard";
@@ -85,7 +81,7 @@ export async function PUT(
     markdown?: string;
     placement?: string;
     tierId?: string | null;
-    sortOrder?: number;
+    test?: unknown;
   } | null;
 
   if (!body) {
@@ -135,16 +131,14 @@ export async function PUT(
   const placement: ManualPlacement =
     body.placement === "unlisted" ? "unlisted" : "tier";
   let tierId = body.tierId ? body.tierId.trim() : null;
-  const sortOrder = Number.isFinite(body.sortOrder)
-    ? Number(body.sortOrder)
-    : existing.sortOrder;
+  const test = checkTest(body.test);
+  if (!test.ok) {
+    return NextResponse.json({ error: test.error }, { status: 400 });
+  }
 
   if (placement === "tier") {
-    const validTierIds = new Set([
-      ...getCoreTierMetas().map((t) => t.id),
-      ...(await store.listCustomTiers()).map((t) => t.id),
-    ]);
-    if (!tierId || !validTierIds.has(tierId)) {
+    const tiers = await store.listTiers();
+    if (!tierId || !tiers.some((t) => t.id === tierId)) {
       return NextResponse.json(
         { error: "Указан несуществующий раздел" },
         { status: 400 },
@@ -159,7 +153,7 @@ export async function PUT(
     markdown: body.markdown ?? "",
     placement,
     tierId,
-    sortOrder,
+    test: test.test,
   };
 
   let target: "live" | "draft" = "live";
@@ -177,6 +171,8 @@ export async function PUT(
     content,
     status,
     expectedVersion,
+    // Only used when the article moves to another card.
+    sortOrderIfMoved: await nextSortOrderInTier(tierId),
     updatedBy: actor,
   });
 

@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin";
 import {
   getCmsStore,
-  getCoreTierMetas,
   listAvailableAnimations,
+  nextSortOrderInTier,
 } from "@/lib/cms/store";
 import { isValidSlug, type ManualPlacement, type ManualStatus } from "@/lib/cms/types";
-import { RESERVED_SLUGS, transliterateToSlug } from "@/lib/cms/slug";
+import { RESERVED_SLUGS } from "@/lib/cms/slug";
+import { checkTest } from "@/lib/cms/testValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -15,18 +16,14 @@ export async function GET() {
   if ("error" in auth) return auth.error;
 
   const store = getCmsStore();
-  const [manuals, customTiers, animations] = await Promise.all([
+  const [manuals, tabs, tiers, animations] = await Promise.all([
     store.listManuals(),
-    store.listCustomTiers(),
+    store.listTabs(),
+    store.listTiers(),
     listAvailableAnimations(),
   ]);
 
-  return NextResponse.json({
-    manuals,
-    customTiers,
-    coreTiers: getCoreTierMetas(),
-    animations,
-  });
+  return NextResponse.json({ manuals, tabs, tiers, animations });
 }
 
 export async function POST(request: NextRequest) {
@@ -40,14 +37,7 @@ export async function POST(request: NextRequest) {
     status?: string;
     placement?: string;
     tierId?: string | null;
-    sortOrder?: number;
-    newTier?: {
-      id?: string;
-      title?: string;
-      description?: string;
-      requiredRoles?: string[];
-      sortOrder?: number;
-    };
+    test?: unknown;
   } | null;
 
   if (!body) {
@@ -63,68 +53,33 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error:
-          "Slug должен содержать 2–63 символа (латиница a–z, цифры 0–9 и дефис) и не быть 'new'",
+          "Адрес страницы: 2–63 символа, латиница a–z, цифры и дефис (и не «new»)",
       },
       { status: 400 },
     );
   }
 
+  const test = checkTest(body.test);
+  if (!test.ok) {
+    return NextResponse.json({ error: test.error }, { status: 400 });
+  }
+
   const store = getCmsStore();
-  const existing = await store.getManual(slug);
-  if (existing) {
+  if (await store.getManual(slug)) {
     return NextResponse.json(
-      { error: `Статья со slug "${slug}" уже существует` },
+      { error: `Статья с адресом «${slug}» уже существует` },
       { status: 409 },
     );
   }
 
   const status: ManualStatus = body.status === "published" ? "published" : "draft";
-  let placement: ManualPlacement = body.placement === "unlisted" ? "unlisted" : "tier";
-  let tierId = body.tierId ? body.tierId.trim() : null;
-  const sortOrder = Number.isFinite(body.sortOrder) ? Number(body.sortOrder) : 100;
+  const placement: ManualPlacement = body.placement === "unlisted" ? "unlisted" : "tier";
+  let tierId = placement === "tier" && body.tierId ? body.tierId.trim() : null;
 
-  let createdTier = null;
-  if (body.newTier && body.newTier.title?.trim()) {
-    const tierTitle = body.newTier.title.trim();
-    const candidateId = (body.newTier.id?.trim() || transliterateToSlug(tierTitle) || `extra-${Date.now()}`).toLowerCase();
-    if (!isValidSlug(candidateId)) {
-      return NextResponse.json(
-        { error: "Некорректный идентификатор новой карточки" },
-        { status: 400 },
-      );
-    }
-
-    const coreIds = new Set(getCoreTierMetas().map((t) => t.id));
-    const existingCustom = await store.listCustomTiers();
-    let finalTierId = candidateId;
-    let suffix = 2;
-    while (coreIds.has(finalTierId) || existingCustom.some((t) => t.id === finalTierId)) {
-      finalTierId = `${candidateId}-${suffix++}`.slice(0, 62);
-    }
-
-    createdTier = await store.createCustomTier({
-      id: finalTierId,
-      title: tierTitle,
-      description: (body.newTier.description ?? "").trim(),
-      requiredRoles: Array.isArray(body.newTier.requiredRoles)
-        ? body.newTier.requiredRoles.filter((r): r is string => typeof r === "string")
-        : [],
-      sortOrder: Number.isFinite(body.newTier.sortOrder)
-        ? Number(body.newTier.sortOrder)
-        : 100 + existingCustom.length * 10,
-    });
-    placement = "tier";
-    tierId = createdTier.id;
-  } else if (placement === "tier") {
-    const validTierIds = new Set([
-      ...getCoreTierMetas().map((t) => t.id),
-      ...(await store.listCustomTiers()).map((t) => t.id),
-    ]);
-    if (!tierId || !validTierIds.has(tierId)) {
-      return NextResponse.json(
-        { error: "Выберите существующий раздел или создайте новую карточку «Допы»" },
-        { status: 400 },
-      );
+  if (placement === "tier") {
+    const tiers = await store.listTiers();
+    if (!tierId || !tiers.some((t) => t.id === tierId)) {
+      return NextResponse.json({ error: "Выберите карточку для статьи" }, { status: 400 });
     }
   } else {
     tierId = null;
@@ -137,9 +92,10 @@ export async function POST(request: NextRequest) {
     status,
     placement,
     tierId,
-    sortOrder,
+    sortOrder: await nextSortOrderInTier(tierId),
+    test: test.test,
     updatedBy: auth.actor.displayName,
   });
 
-  return NextResponse.json({ manual, createdTier }, { status: 201 });
+  return NextResponse.json({ manual }, { status: 201 });
 }

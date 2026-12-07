@@ -1,11 +1,6 @@
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import {
-  extrasProgression,
-  trainingProgression,
-  type Manual,
-  type RoleTier,
-} from "@/data/training";
+import type { Manual, RoleTier } from "@/data/training";
 import { isDbConfigured } from "@/lib/db";
 import { fileCmsStore } from "./fileStore";
 import { pgCmsStore } from "./pgStore";
@@ -22,93 +17,89 @@ export function getCmsStore(): CmsStore {
 }
 
 function toPortalManual(m: CmsManual): Manual {
+  const hasTest = Boolean(m.testId && m.test);
   return {
     id: m.slug,
     title: m.title,
     href: `/manual/${m.slug}`,
-    testHref: m.testId ? `/test/${m.testId}` : null,
-    testId: m.testId,
+    testHref: hasTest ? `/test/${m.testId}` : null,
+    testId: hasTest ? m.testId : null,
   };
 }
 
-export interface CoreTierMeta {
+export interface CatalogTab {
   id: string;
   title: string;
-  group: "basics" | "extras";
+  tiers: RoleTier[];
 }
 
-export function getCoreTierMetas(): CoreTierMeta[] {
-  return [
-    ...trainingProgression.map((t) => ({
-      id: t.id,
-      title: t.title,
-      group: "basics" as const,
-    })),
-    ...extrasProgression.map((t) => ({
-      id: t.id,
-      title: t.title,
-      group: "extras" as const,
-    })),
-  ];
-}
-
+/**
+ * The home page as players see it: tabs, their cards in order, and each
+ * card's published articles in order. A card with no published article and
+ * no description is left out.
+ */
 export async function getMergedCatalog(options?: {
   includeDrafts?: boolean;
-}): Promise<{ basics: RoleTier[]; extras: RoleTier[] }> {
+}): Promise<{ tabs: CatalogTab[] }> {
   const includeDrafts = options?.includeDrafts ?? false;
   const store = getCmsStore();
-  const [allManuals, customTiers] = await Promise.all([
+  const [allManuals, tabs, tiers] = await Promise.all([
     store.listManuals(),
-    store.listCustomTiers(),
+    store.listTabs(),
+    store.listTiers(),
   ]);
 
   const visibleManuals = includeDrafts
     ? allManuals
     : allManuals.filter((m) => m.status === "published");
 
-  const byTier = new Map<string, CmsManual[]>();
+  // listManuals() is already in card order.
+  const byTier = new Map<string, Manual[]>();
   for (const m of visibleManuals) {
     if (m.placement === "tier" && m.tierId) {
       const arr = byTier.get(m.tierId) ?? [];
-      arr.push(m);
+      arr.push(toPortalManual(m));
       byTier.set(m.tierId, arr);
     }
   }
 
-  for (const arr of byTier.values()) {
-    arr.sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
-  }
-
-  const mergeStaticTier = (tier: RoleTier): RoleTier => {
-    const cmsList = byTier.get(tier.id) ?? [];
-    return {
-      ...tier,
-      manuals: cmsList.map(toPortalManual),
-    };
-  };
-
-  const basics = trainingProgression.map(mergeStaticTier);
-
-  const staticExtras = extrasProgression.map(mergeStaticTier);
-  const dynamicExtras: RoleTier[] = customTiers
-    .map((t) => {
-      const manuals = (byTier.get(t.id) ?? []).map(toPortalManual);
-      return {
-        id: t.id,
-        title: t.title,
-        description: t.description,
-        requiredRoles: t.requiredRoles,
-        grantsRole: null,
-        requiresInGameConfirmation: false,
-        manuals,
-      } satisfies RoleTier;
-    })
-    .filter((t) => includeDrafts || t.manuals.length > 0);
-
   return {
-    basics,
-    extras: [...staticExtras, ...dynamicExtras],
+    tabs: tabs.map((tab) => ({
+      id: tab.id,
+      title: tab.title,
+      tiers: tiers
+        .filter((t) => t.tabId === tab.id)
+        .map(
+          (t): RoleTier => ({
+            id: t.id,
+            title: t.title,
+            description: t.description,
+            requiredRoles: t.requiredRoles,
+            grantsRole: t.grantsRole,
+            botRoles: t.botRoles,
+            requiresInGameConfirmation: t.requiresInGameConfirmation,
+            manuals: byTier.get(t.id) ?? [],
+          }),
+        )
+        .filter(
+          (t) => includeDrafts || t.manuals.length > 0 || t.description.trim() !== "",
+        ),
+    })),
   };
+}
+
+/** The article whose test has this id, if it has one. */
+export async function getManualByTestId(testId: string): Promise<CmsManual | null> {
+  const manuals = await getCmsStore().listManuals();
+  return manuals.find((m) => m.testId === testId && m.test) ?? null;
+}
+
+/** Next sort order at the end of a card. */
+export async function nextSortOrderInTier(tierId: string | null): Promise<number> {
+  if (!tierId) return 100;
+  const manuals = await getCmsStore().listManuals();
+  const inTier = manuals.filter((m) => m.placement === "tier" && m.tierId === tierId);
+  return Math.max(0, ...inTier.map((m) => m.sortOrder)) + 10;
 }
 
 export async function listAvailableAnimations(): Promise<string[]> {

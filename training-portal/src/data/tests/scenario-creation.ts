@@ -13,6 +13,5 @@ export const questions: TestQuestion[] = [
       { key: "г", text: "Нет, это все слишком сложно" },
     ],
     correctKey: "б",
-    explanation: "Отличный настрой!",
   },
 ];

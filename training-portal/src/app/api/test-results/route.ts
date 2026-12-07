@@ -2,11 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { after } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import { getTestResultsForUser, upsertTestResult } from "@/lib/db";
-import { testRegistry } from "@/data/tests";
 import { sendTestPassedWebhook } from "@/lib/discord/webhook";
 import { assignRolesToMember } from "@/lib/auth/discord";
-import { trainingProgression, extrasProgression } from "@/data/training";
-import { getMergedCatalog } from "@/lib/cms/store";
+import { getAdminActor } from "@/lib/auth/admin";
+import type { RoleTier } from "@/data/training";
+import { getManualByTestId, getMergedCatalog } from "@/lib/cms/store";
+import { resultKey } from "@/lib/progress";
+
+/** Local dev without Discord: tests are graded but nothing is saved or sent. */
+const IS_DEV_MOCK =
+  process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_MOCK_MODE === "true";
 
 export async function GET() {
   const session = await getSession();
@@ -25,26 +30,31 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   const session = await getSession();
-  if (!session) {
+  if (!session && !IS_DEV_MOCK) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = await request.json();
-  const { testId, answers } = body as {
-    testId: string;
-    answers: Record<number, string>;
-  };
+  const body = (await request.json().catch(() => null)) as {
+    testId?: unknown;
+    answers?: unknown;
+  } | null;
+  const testId = typeof body?.testId === "string" ? body.testId : "";
+  const answers =
+    body?.answers && typeof body.answers === "object"
+      ? (body.answers as Record<string, unknown>)
+      : {};
 
-  const config = testRegistry[testId];
-  if (!config) {
+  const manual = testId ? await getManualByTestId(testId) : null;
+  if (!manual?.test || (manual.status === "draft" && !(await getAdminActor()))) {
     return NextResponse.json({ error: "Test not found" }, { status: 404 });
   }
 
-  const { questions, passThreshold } = config;
+  const { questions, passThreshold } = manual.test;
 
   // Grade answers server-side
   const details = questions.map((q) => {
-    const selectedKey = answers[q.id] ?? "";
+    const selected = answers[String(q.id)];
+    const selectedKey = typeof selected === "string" ? selected : "";
     const isCorrect = selectedKey === q.correctKey;
     const selectedOption = q.options.find((o) => o.key === selectedKey);
     return {
@@ -59,6 +69,19 @@ export async function POST(request: NextRequest) {
   const score = details.filter((d) => d.isCorrect).length;
   const total = questions.length;
   const passed = score >= passThreshold;
+  const response = {
+    testId,
+    title: manual.title,
+    manualSlug: manual.slug,
+    score,
+    total,
+    passed,
+    details,
+  };
+
+  if (!session) {
+    return NextResponse.json(response);
+  }
 
   // Persist result (non-fatal — DB may not be configured yet)
   try {
@@ -70,15 +93,15 @@ export async function POST(request: NextRequest) {
   // Fire webhook if passed (fire-and-forget)
   if (passed) {
     // Determine if this test completes the entire tier
-    let allTiers = [...trainingProgression, ...extrasProgression];
+    let allTiers: RoleTier[] = [];
     try {
       const catalog = await getMergedCatalog({ includeDrafts: false });
-      allTiers = [...catalog.basics, ...catalog.extras];
-    } catch {
-      // Fall back to static tiers if catalog unavailable
+      allTiers = catalog.tabs.flatMap((t) => t.tiers);
+    } catch (e) {
+      console.error("Failed to load catalog for tier completion:", e);
     }
 
-    const tier = allTiers.find((t) => t.manuals.some((m) => m.id === testId || m.testId === testId));
+    const tier = allTiers.find((t) => t.manuals.some((m) => m.testId === testId));
 
     let tierCompleted = false;
     if (tier) {
@@ -90,11 +113,9 @@ export async function POST(request: NextRequest) {
         // DB not available — assume not completed
       }
       // Only manuals that actually have a quiz count toward tier completion
-      const testableManuals = tier.manuals.filter((m) =>
-        Boolean(m.testId ?? m.testHref),
-      );
+      const testableManuals = tier.manuals.filter((m) => Boolean(m.testId));
       tierCompleted = testableManuals.every(
-        (m) => m.id === testId || m.testId === testId || existingResults[m.testId ?? m.id]?.passed,
+        (m) => m.testId === testId || existingResults[resultKey(m)]?.passed,
       );
     }
 
@@ -128,6 +149,7 @@ export async function POST(request: NextRequest) {
           userId: session.userId,
           username: session.displayName,
           testId,
+          testTitle: manual.title,
           tierCompleted,
           tierTitle: tier?.title ?? testId,
           requiresInGameConfirmation: tier?.requiresInGameConfirmation ?? false,
@@ -140,11 +162,5 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  return NextResponse.json({
-    testId,
-    score,
-    total,
-    passed,
-    details,
-  });
+  return NextResponse.json(response);
 }

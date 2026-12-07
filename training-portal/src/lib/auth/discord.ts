@@ -120,6 +120,11 @@ export function mapRoleIdsToNames(roleIds: string[]): string[] {
     .filter((name): name is string => !!name);
 }
 
+/** Role names the portal knows about (the values of DISCORD_ROLE_MAP), sorted. */
+export function getKnownRoleNames(): string[] {
+  return [...new Set(Object.values(parseRoleMap()))].sort((a, b) => a.localeCompare(b));
+}
+
 /** Reverse lookup: resolve a role name to its Discord role ID via DISCORD_ROLE_MAP. */
 export function getRoleIdByName(name: string): string | null {
   const roleMap = parseRoleMap();

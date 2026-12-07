@@ -1,66 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin";
-import { getCmsStore, getCoreTierMetas } from "@/lib/cms/store";
-import { isValidSlug } from "@/lib/cms/types";
-import { transliterateToSlug } from "@/lib/cms/slug";
+import { getCmsStore } from "@/lib/cms/store";
+import { parseTierSettings, uniqueId } from "@/lib/cms/structure";
 
 export const dynamic = "force-dynamic";
 
+/** Creates a card at the end of its tab. Takes effect immediately. */
 export async function POST(request: NextRequest) {
   const auth = await requireAdmin();
   if ("error" in auth) return auth.error;
 
-  const body = (await request.json().catch(() => null)) as {
-    id?: string;
-    title?: string;
-    description?: string;
-    requiredRoles?: string[];
-    sortOrder?: number;
-  } | null;
-
-  if (!body) {
-    return NextResponse.json({ error: "Некорректный JSON" }, { status: 400 });
-  }
-
-  const title = (body.title ?? "").trim();
-  if (!title) {
-    return NextResponse.json(
-      { error: "Укажите название карточки" },
-      { status: 400 },
-    );
-  }
-
   const store = getCmsStore();
-  const existingCustom = await store.listCustomTiers();
-  const coreIds = new Set(getCoreTierMetas().map((t) => t.id));
-
-  let id = (body.id ?? "").trim().toLowerCase();
-  if (!id) {
-    id = transliterateToSlug(title) || `extra-${Date.now()}`;
-  }
-  if (!isValidSlug(id)) {
-    return NextResponse.json(
-      { error: "Некорректный идентификатор карточки (a-z, 0-9, дефис)" },
-      { status: 400 },
-    );
-  }
-  if (coreIds.has(id) || existingCustom.some((t) => t.id === id)) {
-    return NextResponse.json(
-      { error: `Карточка с ID "${id}" уже существует` },
-      { status: 409 },
-    );
+  const parsed = await parseTierSettings(store, await request.json().catch(() => null));
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
 
-  const tier = await store.createCustomTier({
+  const tiers = await store.listTiers();
+  const id = uniqueId(parsed.settings.title, new Set(tiers.map((t) => t.id)), "card");
+  const inTab = tiers.filter((t) => t.tabId === parsed.settings.tabId);
+  const tier = await store.createTier({
+    ...parsed.settings,
     id,
-    title,
-    description: (body.description ?? "").trim(),
-    requiredRoles: Array.isArray(body.requiredRoles)
-      ? body.requiredRoles.filter((r): r is string => typeof r === "string")
-      : [],
-    sortOrder: Number.isFinite(body.sortOrder)
-      ? Number(body.sortOrder)
-      : 100 + existingCustom.length * 10,
+    sortOrder: Math.max(0, ...inTab.map((t) => t.sortOrder)) + 10,
   });
 
   return NextResponse.json({ tier }, { status: 201 });
