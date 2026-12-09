@@ -61,6 +61,8 @@ export async function POST(request: NextRequest) {
   const total = questions.length;
   const passed = score >= passThreshold;
   const response = {
+    /** Discord roles the bot gave for finishing the card, if any. */
+    grantedRoles: [] as string[],
     testId,
     title: manual.title,
     manualSlug: manual.slug,
@@ -123,6 +125,7 @@ export async function POST(request: NextRequest) {
       if (guildId) {
         try {
           rolesGranted = await assignRolesToMember(session.userId, guildId, tier.botRoles);
+          if (rolesGranted) response.grantedRoles = tier.botRoles;
         } catch (e) {
           console.error("Failed to auto-assign roles:", e);
         }

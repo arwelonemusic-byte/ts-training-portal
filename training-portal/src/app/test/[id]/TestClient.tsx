@@ -25,7 +25,7 @@ export default function TestClient({
   questions: PlayerQuestion[];
 }) {
   const router = useRouter();
-  const { refreshTestResults } = useUser();
+  const { refreshUser } = useUser();
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -108,7 +108,10 @@ export default function TestClient({
         }
         const result = await res.json();
         sessionStorage.setItem("lastTestResult", JSON.stringify(result));
-        await refreshTestResults();
+        // The bot gives roles before answering, so reading them now unlocks
+        // the next card without a page reload, and re-saves the shared login
+        // cookie with the new roles for TS Hub.
+        await refreshUser();
         router.push(`/results?test=${encodeURIComponent(testId)}`);
       } catch (err) {
         console.error("Failed to submit test:", err);

@@ -11,6 +11,8 @@ interface ResultData {
   score: number;
   total: number;
   passed: boolean;
+  /** Discord roles the bot gave for finishing the card with this test. */
+  grantedRoles: string[];
 }
 
 const noSubscribe = () => () => {};
@@ -39,6 +41,7 @@ function useResults(): ResultData | null | undefined {
       score: Number(result.score),
       total: Number(result.total),
       passed: Boolean(result.passed),
+      grantedRoles: Array.isArray(result.grantedRoles) ? result.grantedRoles.map(String) : [],
     };
   } catch {
     return null;
@@ -70,7 +73,7 @@ function ResultsContent() {
 }
 
 function ResultsView({ data }: { data: ResultData }) {
-  const { title, manualId, score, total, passed } = data;
+  const { title, manualId, score, total, passed, grantedRoles } = data;
   const [displayScore, setDisplayScore] = useState(0);
 
   useEffect(() => {
@@ -176,6 +179,32 @@ function ResultsView({ data }: { data: ResultData }) {
           {displayScore} / {total}
         </p>
       </div>
+
+      {grantedRoles.length > 0 && (
+        <div
+          role="status"
+          style={{
+            marginTop: '16px',
+            padding: '16px 20px',
+            borderRadius: '12px',
+            border: '1px solid rgba(118,225,118,0.35)',
+            backgroundColor: 'rgba(118,225,118,0.08)',
+            fontSize: '15px',
+            lineHeight: '22px',
+            color: 'rgba(255,255,255,0.85)',
+            animation: 'bannerIn 500ms cubic-bezier(0.25, 1, 0.5, 1) 300ms both',
+          }}
+        >
+          <p className="font-bold" style={{ color: '#76e176' }}>
+            {grantedRoles.length === 1 ? "Вы получили роль" : "Вы получили роли"}{" "}
+            {grantedRoles.join(", ")}
+          </p>
+          <p style={{ marginTop: '6px' }}>
+            Следующее обучение уже открыто на главной. Если TS Hub открыт в другой
+            вкладке, обновите его страницу, чтобы записаться на слот с новой ролью.
+          </p>
+        </div>
+      )}
 
       {/* Actions */}
       <div style={{ display: 'flex', gap: '8px', marginTop: '32px' }}>

@@ -18,6 +18,11 @@ interface UserState {
   isLoading: boolean;
   isMockMode: boolean;
   refreshTestResults: () => Promise<void>;
+  /**
+   * Re-reads roles and test results. Called after a test, when the bot may
+   * have just given a role that unlocks the next card.
+   */
+  refreshUser: () => Promise<void>;
   // Mock mode only
   mockPresetIndex?: number;
   setMockPreset?: (index: number) => void;
@@ -39,6 +44,7 @@ function MockUserProvider({ children }: { children: ReactNode }) {
     isLoading: false,
     isMockMode: true,
     refreshTestResults: async () => {},
+    refreshUser: async () => {},
     mockPresetIndex: presetIndex,
     setMockPreset: setPresetIndex,
   };
@@ -87,6 +93,24 @@ function RealUserProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshUser = useCallback(async () => {
+    await Promise.all([fetchSession(), refreshTestResults()]);
+  }, [fetchSession, refreshTestResults]);
+
+  // Roles can also change while the tab is open (an officer gives one by
+  // hand), so look again when the player comes back to the tab.
+  useEffect(() => {
+    let last = Date.now();
+    function onVisible() {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - last < 30_000) return;
+      last = Date.now();
+      void refreshUser();
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [refreshUser]);
+
   useEffect(() => {
     async function init() {
       setIsLoading(true);
@@ -108,6 +132,7 @@ function RealUserProvider({ children }: { children: ReactNode }) {
     isLoading,
     isMockMode: false,
     refreshTestResults,
+    refreshUser,
   };
 
   return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
